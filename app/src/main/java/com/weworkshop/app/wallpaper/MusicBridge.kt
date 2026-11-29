@@ -96,6 +96,9 @@ object MusicBridge {
         }
     }
 
+    /** [ensure] on the main thread, for callers on the GL thread. */
+    fun acquireCheck(ctx: Context) { val app = ctx.applicationContext; main.post { ensure(app) } }
+
     /** Starts whichever sources are enabled and permitted; safe to call repeatedly (e.g. after granting access). */
     fun ensure(ctx: Context) {
         if (refs == 0) return
@@ -104,7 +107,13 @@ object MusicBridge {
         if (sessionsListener == null && hasNotificationAccess(ctx)) startMedia(ctx)
     }
 
+    private var audioFailedAt = 0L
+    private var audioFailures = 0
+
     private fun startAudio() {
+        // A failed Visualizer (another app holds the effect, or a second engine raced us) is retried at most every 30 s.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (audioFailedAt != 0L && now - audioFailedAt < 30_000) return
         try {
             val v = Visualizer(0)
             v.captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
@@ -116,8 +125,11 @@ object MusicBridge {
             }, Visualizer.getMaxCaptureRate() / 2, false, true)
             v.enabled = true
             visualizer = v
+            audioFailures = 0
+            audioFailedAt = 0L
         } catch (t: Throwable) {
-            Log.w(TAG, "visualizer unavailable", t)
+            audioFailedAt = now
+            if (audioFailures++ == 0) Log.w(TAG, "visualizer unavailable", t)
         }
     }
 

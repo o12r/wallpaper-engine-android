@@ -68,7 +68,8 @@ class SceneWallpaperService : WallpaperService() {
             fun release() = onDetachedFromWindow()
         }
 
-        private val tick = Runnable { view?.requestRender() }
+        private var ticks = 0
+        private val tick = Runnable { if (ticks++ % 120 == 0) Log.i(TAG, "[tick] n=$ticks visible=$visible view=${view != null}"); view?.requestRender() }
 
         @Volatile private var viewDirty = false
 
@@ -87,11 +88,13 @@ class SceneWallpaperService : WallpaperService() {
 
             /** Phones often drop app logs, so the last renderer state is also kept in a file for diagnosis. */
             private fun status(msg: String) {
+                Log.i(TAG, "[${System.identityHashCode(this) % 10000} preview=${isPreview}] $msg")
                 runCatching { File(filesDir, "scene_status.txt").appendText("${System.currentTimeMillis()} $msg" + System.lineSeparator()) }
             }
 
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
                 // The EGL context is new (first start or after the context was lost): rebuild everything.
+                status("surface created")
                 rotated.forget()
                 dropScene()
                 loadedFrom = null
@@ -102,6 +105,7 @@ class SceneWallpaperService : WallpaperService() {
 
             override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
                 w = width; h = height
+                status("surface ${width}x$height")
             }
 
             override fun onDrawFrame(gl: GL10?) {
@@ -136,6 +140,7 @@ class SceneWallpaperService : WallpaperService() {
                     s.setView(fr.dx / 100f, fr.zoom / 100f, fr.clamp, fr.hidden.filter { it in names })
                 }
                 if (s == null) {
+                    if (frames++ % 120 == 0) status("no scene: path=$path loadedFrom=$loadedFrom")
                     android.opengl.GLES30.glClearColor(0f, 0f, 0f, 1f)
                     android.opengl.GLES30.glClear(android.opengl.GLES30.GL_COLOR_BUFFER_BIT)
                     return
@@ -146,19 +151,31 @@ class SceneWallpaperService : WallpaperService() {
                 videos?.update()
                 // Audio-reactive layers: feed the system output spectrum (silence when music is off).
                 if (AppSettings.musicReactive.value) {
-                    if (frames % 60 == 0) MusicBridge.ensure(ctx)
+                    if (frames % 300 == 0) MusicBridge.acquireCheck(ctx)
                     s.setSpectrum(MusicBridge.spectrum)
                 } else s.setSpectrum(SILENCE)
                 // Rendered on a canvas turned by the wallpaper's orientation, then turned back onto the screen.
                 val rot = Orientation.effective(ctx, Orientation.get(ctx, Orientation.idOf(loadedFrom)), w, h)
                 if (rot != lastRot) { lastRot = rot; needColors = true }
                 val t = (now - start) / 1000f
+                val drawT0 = SystemClock.elapsedRealtime()
                 val animated = if (rot == 0) s.draw(w, h, t, dt, px, py) else {
                     val turned = rot == 90 || rot == 270
                     // The pointer moves with the screen, so it is turned into the canvas's own axes.
                     val (cx, cy) = when (rot) { 90 -> -py to px; 180 -> -px to -py; else -> py to -px }
                     rotated.bind(if (turned) h else w, if (turned) w else h)
                     s.draw(if (turned) h else w, if (turned) w else h, t, dt, cx, cy).also { rotated.blit(rot, w, h) }
+                }
+                val drawMs = SystemClock.elapsedRealtime() - drawT0
+                if (drawMs > 100) status("slow draw ${drawMs}ms frame=$frames")
+                if (frames < 5 || frames % 120 == 0) {
+                    val b = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder())
+                    val pts = StringBuilder()
+                    for (gy in 1..3) for (gx in 1..3) {
+                        android.opengl.GLES30.glReadPixels(w * gx / 4, h * gy / 4, 1, 1, android.opengl.GLES30.GL_RGBA, android.opengl.GLES30.GL_UNSIGNED_BYTE, b)
+                        pts.append(b.get(0).toInt() and 0xff).append('/').append(b.get(1).toInt() and 0xff).append('/').append(b.get(2).toInt() and 0xff).append(' ')
+                    }
+                    status("f=$frames draw=${drawMs}ms vis=$visible grid=$pts")
                 }
                 if (needColors) {
                     needColors = false
@@ -175,7 +192,12 @@ class SceneWallpaperService : WallpaperService() {
                     val spent = SystemClock.elapsedRealtime() - now
                     main.removeCallbacks(tick)
                     main.postDelayed(tick, (frameMs - spent).coerceAtLeast(0))
-                    if (frames % 120 == 0) status("frames=$frames fps=$fpsLimit animated=$animated dt=${"%.3f".format(dt)}")
+                    if (frames % 120 == 0) {
+                        val px1 = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder())
+                        android.opengl.GLES30.glReadPixels(w / 2, h / 2, 1, 1, android.opengl.GLES30.GL_RGBA, android.opengl.GLES30.GL_UNSIGNED_BYTE, px1)
+                        val c = (0..2).joinToString(",") { (px1.get(it).toInt() and 0xff).toString() }
+                        status("frames=$frames fps=$fpsLimit animated=$animated dt=${"%.3f".format(dt)} layers=${names.size} hidden=${SceneWallpaper.framing(ctx, loadedFrom ?: "").hidden.size} centre=$c err=${android.opengl.GLES30.glGetError()}")
+                    }
                 }
             }
 
@@ -282,14 +304,18 @@ class SceneWallpaperService : WallpaperService() {
         }
 
         private fun combine() {
-            px = ((touchX + tiltX + swipeX * 0.5f) * strength).coerceIn(-1f, 1f)
-            py = ((touchY + tiltY) * strength).coerceIn(-1f, 1f)
+            // WE-ANDROID: a NaN here makes every layer vanish (uniform white wallpaper), so never let one through.
+            val nx = (touchX + tiltX + swipeX * 0.5f) * strength
+            val ny = (touchY + tiltY) * strength
+            px = if (nx.isNaN()) 0f else nx.coerceIn(-1f, 1f)
+            py = if (ny.isNaN()) 0f else ny.coerceIn(-1f, 1f)
         }
 
         private fun startTilt() {
             if (!tiltOn) return
             val sm = sensors ?: return
             val s = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: return
+            basePitch = Float.NaN
             baseRoll = Float.NaN
             sm.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
         }
