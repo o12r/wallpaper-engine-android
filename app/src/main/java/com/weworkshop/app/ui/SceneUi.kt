@@ -8,7 +8,9 @@ import android.widget.Toast
 import android.content.Intent as AndroidIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -185,5 +187,35 @@ private fun FrameSlider(label: Int, value: Int, range: IntRange, default: Int, k
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { editing = false }) { Text(stringResource(android.R.string.cancel)) } },
         )
+    }
+}
+
+/** Render orientation of one wallpaper (any type): 0/90/180/270 degrees or follow the phone. */
+@Composable
+fun OrientationControl(ctx: Context, id: String) {
+    var value by androidx.compose.runtime.remember(id) { androidx.compose.runtime.mutableIntStateOf(com.weworkshop.app.wallpaper.Orientation.get(ctx, id)) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(R.string.orient_title), style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.orient_info), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.foundation.layout.Row(
+            Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            com.weworkshop.app.wallpaper.Orientation.CHOICES.forEach { o ->
+                androidx.compose.material3.FilterChip(
+                    selected = value == o,
+                    onClick = { value = o; com.weworkshop.app.wallpaper.Orientation.set(ctx, id, o) },
+                    label = {
+                        Text(stringResource(when (o) {
+                            0 -> R.string.orient_0
+                            90 -> R.string.orient_90
+                            180 -> R.string.orient_180
+                            270 -> R.string.orient_270
+                            else -> R.string.orient_auto
+                        }))
+                    },
+                )
+            }
+        }
     }
 }

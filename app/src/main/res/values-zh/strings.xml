@@ -311,4 +311,11 @@
     <string name="frame_layers">隐藏图层（勾选的不显示）</string>
     <string name="frame_reset">恢复默认</string>
     <string name="frame_enter_value">输入数值（%1$d 到 %2$d）</string>
+    <string name="orient_title">渲染方向</string>
+    <string name="orient_info">按旋转后的画布（例如横屏）渲染壁纸，再转回来适配屏幕。网页壁纸旋转时改用软件绘制。</string>
+    <string name="orient_0">竖屏</string>
+    <string name="orient_90">横屏 90°</string>
+    <string name="orient_180">倒置 180°</string>
+    <string name="orient_270">横屏 270°</string>
+    <string name="orient_auto">跟随手机</string>
 </resources>

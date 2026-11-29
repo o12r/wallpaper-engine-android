@@ -191,6 +191,9 @@ object Workshop {
     }
 
     /** Bumped after every subscribe/unsubscribe so the subscriptions page knows to reload. */
+    /** EUCMListType.Subscribed: 0 (the proto default) is no list, which Steam accepts and ignores. */
+    private const val UCM_SUBSCRIBED = 1
+
     val subscriptionsVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     /** Whether the signed-in account is subscribed to [id]. */
@@ -198,6 +201,7 @@ object Workshop {
         SteamSession.awaitLoggedIn()
         val req = CPublishedFile_AreFilesInSubscriptionList_Request.newBuilder()
             .setAppid(SteamSession.WE_APP_ID)
+            .setListtype(UCM_SUBSCRIBED)
             .addPublishedfileids(id)
             .build()
         val resp = rpc { service.areFilesInSubscriptionList(req).await() }
@@ -209,14 +213,16 @@ object Workshop {
         SteamSession.awaitLoggedIn()
         val result = if (subscribe) {
             val req = CPublishedFile_Subscribe_Request.newBuilder()
-                .setPublishedfileid(id).setAppid(SteamSession.WE_APP_ID).setNotifyClient(false).build()
+                .setPublishedfileid(id).setListType(UCM_SUBSCRIBED).setAppid(SteamSession.WE_APP_ID).setNotifyClient(false).build()
             rpc { service.subscribe(req).await() }.result
         } else {
             val req = CPublishedFile_Unsubscribe_Request.newBuilder()
-                .setPublishedfileid(id).setAppid(SteamSession.WE_APP_ID).setNotifyClient(false).build()
+                .setPublishedfileid(id).setListType(UCM_SUBSCRIBED).setAppid(SteamSession.WE_APP_ID).setNotifyClient(false).build()
             rpc { service.unsubscribe(req).await() }.result
         }
         if (result != EResult.OK) throw IOException(App.str(R.string.err_query, result.toString()))
+        // Steam answers OK even to a request it ignored, so read the list back.
+        if (isSubscribed(id) != subscribe) throw IOException(App.str(R.string.err_query, "not applied"))
         subscriptionsVersion.value++
     }
 

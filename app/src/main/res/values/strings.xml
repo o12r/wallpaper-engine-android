@@ -324,4 +324,11 @@ Each wallpaper must be in its own folder named by its Workshop ID, like the PC�
     <string name="frame_layers">Hide layers (ticked = not drawn)</string>
     <string name="frame_reset">Reset</string>
     <string name="frame_enter_value">Value (%1$d to %2$d)</string>
+    <string name="orient_title">Render orientation</string>
+    <string name="orient_info">Draws the wallpaper on a turned canvas (for example landscape) and turns it to fit the screen. Web wallpapers use software drawing when turned.</string>
+    <string name="orient_0">Portrait</string>
+    <string name="orient_90">Landscape 90°</string>
+    <string name="orient_180">Upside down 180°</string>
+    <string name="orient_270">Landscape 270°</string>
+    <string name="orient_auto">Follow phone</string>
 </resources>

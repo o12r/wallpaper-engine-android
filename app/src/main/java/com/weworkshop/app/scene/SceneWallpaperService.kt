@@ -19,6 +19,7 @@ import android.view.SurfaceHolder
 import com.weworkshop.app.AppSettings
 import com.weworkshop.app.wallpaper.ColorReport
 import com.weworkshop.app.wallpaper.MusicBridge
+import com.weworkshop.app.wallpaper.Orientation
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -81,6 +82,8 @@ class SceneWallpaperService : WallpaperService() {
             private var loadedFrom: String? = null
             private var frames = 0
             private var names: List<String> = emptyList()
+            private val rotated = RotatedTarget()
+            private var lastRot = 0
 
             /** Phones often drop app logs, so the last renderer state is also kept in a file for diagnosis. */
             private fun status(msg: String) {
@@ -89,6 +92,7 @@ class SceneWallpaperService : WallpaperService() {
 
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
                 // The EGL context is new (first start or after the context was lost): rebuild everything.
+                rotated.forget()
                 dropScene()
                 loadedFrom = null
                 start = SystemClock.elapsedRealtime()
@@ -145,7 +149,17 @@ class SceneWallpaperService : WallpaperService() {
                     if (frames % 60 == 0) MusicBridge.ensure(ctx)
                     s.setSpectrum(MusicBridge.spectrum)
                 } else s.setSpectrum(SILENCE)
-                val animated = s.draw(w, h, (now - start) / 1000f, dt, px, py)
+                // Rendered on a canvas turned by the wallpaper's orientation, then turned back onto the screen.
+                val rot = Orientation.effective(ctx, Orientation.get(ctx, Orientation.idOf(loadedFrom)), w, h)
+                if (rot != lastRot) { lastRot = rot; needColors = true }
+                val t = (now - start) / 1000f
+                val animated = if (rot == 0) s.draw(w, h, t, dt, px, py) else {
+                    val turned = rot == 90 || rot == 270
+                    // The pointer moves with the screen, so it is turned into the canvas's own axes.
+                    val (cx, cy) = when (rot) { 90 -> -py to px; 180 -> -px to -py; else -> py to -px }
+                    rotated.bind(if (turned) h else w, if (turned) w else h)
+                    s.draw(if (turned) h else w, if (turned) w else h, t, dt, cx, cy).also { rotated.blit(rot, w, h) }
+                }
                 if (needColors) {
                     needColors = false
                     runCatching { reportColors(w, h) }.onFailure {
@@ -205,6 +219,7 @@ class SceneWallpaperService : WallpaperService() {
 
             fun release() {
                 dropScene()
+                rotated.release()
             }
         }
 
@@ -217,6 +232,7 @@ class SceneWallpaperService : WallpaperService() {
             needColors = true
             setTouchEventsEnabled(true)
             prefs.registerOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@SceneWallpaperService).registerOnSharedPreferenceChangeListener(this)
             sensors = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             view = GlView(this@SceneWallpaperService).apply {
                 setEGLContextClientVersion(3)
@@ -308,6 +324,7 @@ class SceneWallpaperService : WallpaperService() {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
         override fun onSharedPreferenceChanged(p: SharedPreferences, key: String?) {
+            if (Orientation.isKey(key)) view?.requestRender()
             if (key != null && (key.startsWith("g.") || key.startsWith("p."))) viewDirty = true
             when (key) {
                 SceneWallpaper.KEY_FPS -> fpsLimit = SceneWallpaper.fps(this@SceneWallpaperService)
@@ -325,6 +342,7 @@ class SceneWallpaperService : WallpaperService() {
         override fun onDestroy() {
             super.onDestroy()
             prefs.unregisterOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@SceneWallpaperService).unregisterOnSharedPreferenceChangeListener(this)
             if (holdingMusic) { holdingMusic = false; MusicBridge.release() }
             stopTilt()
             main.removeCallbacks(tick)

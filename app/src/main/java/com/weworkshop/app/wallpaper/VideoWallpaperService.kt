@@ -49,8 +49,9 @@ class VideoWallpaperService : WallpaperService() {
         @Volatile private var colorsFor: String? = null
 
         /** Shade, blur, saturation and upscaling settings; read by the effects on the GL thread. */
-        @Volatile private var look = WallpaperPrefs.look(this@VideoWallpaperService)
+        @Volatile private var look = WallpaperPrefs.shown(this@VideoWallpaperService)
         private var builtStructure: List<Any>? = null
+        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { onLookChanged() } }
         private var surfaceWidth = 0
         private var surfaceHeight = 0
 
@@ -104,6 +105,7 @@ class VideoWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             prefs.registerOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@VideoWallpaperService).registerOnSharedPreferenceChangeListener(orientListener)
             val frame = holder.surfaceFrame
             surfaceWidth = frame.width()
             surfaceHeight = frame.height()
@@ -115,6 +117,7 @@ class VideoWallpaperService : WallpaperService() {
             if (width == surfaceWidth && height == surfaceHeight) return
             surfaceWidth = width
             surfaceHeight = height
+            look = WallpaperPrefs.shown(this@VideoWallpaperService, loadedPath?.let(::File), width, height)
             if (builtStructure != null) buildPlayer() // effects render at the surface size
         }
 
@@ -150,7 +153,7 @@ class VideoWallpaperService : WallpaperService() {
             if (look.isDefault || surfaceWidth <= 0 || surfaceHeight <= 0) null else look.structure(surfaceWidth, surfaceHeight)
 
         private fun onLookChanged() {
-            look = WallpaperPrefs.look(this@VideoWallpaperService)
+            look = WallpaperPrefs.shown(this@VideoWallpaperService, loadedPath?.let(::File), surfaceWidth, surfaceHeight)
             if (player != null && wantedStructure() != builtStructure) buildPlayer()
             loadedPath?.let { updateColors(File(it)) } // crop or rotation shows another part on top
             notifyColors() // the shade changes which text color is readable
@@ -195,6 +198,7 @@ class VideoWallpaperService : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             prefs.unregisterOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@VideoWallpaperService).unregisterOnSharedPreferenceChangeListener(orientListener)
             player?.release()
             player = null
             loadedPath = null
@@ -231,7 +235,7 @@ class VideoWallpaperService : WallpaperService() {
         fun analyze(ctx: Context, video: File): VideoColors? {
             val dm = ctx.resources.displayMetrics
             val aspect = minOf(dm.widthPixels, dm.heightPixels).toFloat() / maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
-            val look = WallpaperPrefs.look(ctx)
+            val look = WallpaperPrefs.shown(ctx, video)
             return videoColors(video, aspect, look)?.also { WallpaperPrefs.saveColors(ctx, video, look, it) }
         }
 
@@ -416,6 +420,14 @@ object WallpaperPrefs {
     const val KEY_PAN_Y = "crop_y"
     val LOOK_KEYS = setOf(KEY_SHADE, KEY_SHADE_WHITE, KEY_BLUR, KEY_SATURATION, KEY_UPSCALE, KEY_ROTATION, KEY_FLIP_H, KEY_FLIP_V, KEY_ZOOM, KEY_PAN_X, KEY_PAN_Y)
 
+    /** [look] with the wallpaper's own orientation turned in, which is what is actually on screen. */
+    fun shown(ctx: Context, video: File? = null, w: Int = 0, h: Int = 0): WallpaperLook {
+        val l = look(ctx)
+        val id = Orientation.idOf(video?.absolutePath ?: selectedPath(ctx))
+        val extra = Orientation.effective(ctx, Orientation.get(ctx, id), w, h)
+        return if (extra == 0) l else l.copy(rotation = (l.rotation + extra) % 360)
+    }
+
     fun look(ctx: Context): WallpaperLook = prefs(ctx).let {
         WallpaperLook(
             shade = it.getInt(KEY_SHADE, 0),
@@ -445,7 +457,7 @@ object WallpaperPrefs {
     fun cachedColors(ctx: Context, video: File): VideoWallpaperService.Companion.VideoColors? {
         val o = runCatching { JSONObject(prefs(ctx).getString(KEY_COLORS, null) ?: return null) }.getOrNull() ?: return null
         if (o.optString("path") != video.absolutePath || o.optLong("size") != video.length() ||
-            o.optLong("mtime") != video.lastModified() || o.optString("geo") != look(ctx).geometryKey
+            o.optLong("mtime") != video.lastModified() || o.optString("geo") != shown(ctx, video).geometryKey
         ) return null
         if (!o.has("lum")) return null // saved by an older version
         val colors = if (o.has("primary")) {

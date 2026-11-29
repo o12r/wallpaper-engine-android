@@ -544,6 +544,7 @@ private fun DownloadPanel(
                             Text(stringResource(R.string.set_static_wallpaper))
                         }
                     }
+                    if (sceneDir != null || video != null || webFile != null) OrientationControl(ctx, item.id.toString())
                     if (sceneDir != null) {
                         SceneNativeNotes(ctx, sceneDir)
                         Text(stringResource(R.string.frame_title), style = MaterialTheme.typography.titleSmall)

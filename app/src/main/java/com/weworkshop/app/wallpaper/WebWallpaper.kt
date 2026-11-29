@@ -126,6 +126,26 @@ class WebWallpaperService : WallpaperService() {
         private var w = 0
         private var h = 0
         private var visible = false
+        private var rot = 0
+        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { if (currentRot() != rot) rebuild() } }
+
+        private fun currentRot(): Int {
+            val id = Orientation.idOf(prefs.getString(WebWallpaper.KEY_PRESET, null) ?: prefs.getString(WebWallpaper.KEY_PATH, null))
+            return Orientation.effective(this@WebWallpaperService, Orientation.get(this@WebWallpaperService, id), w, h)
+        }
+
+        /** Turns [canvas] so a canvas of the turned size draws onto the w x h screen rotated clockwise by [rot]. */
+        private fun turn(canvas: Canvas) {
+            when (rot) {
+                90 -> { canvas.translate(w.toFloat(), 0f); canvas.rotate(90f) }
+                180 -> { canvas.translate(w.toFloat(), h.toFloat()); canvas.rotate(180f) }
+                270 -> { canvas.translate(0f, h.toFloat()); canvas.rotate(270f) }
+            }
+        }
+
+        /** Size of the canvas the page is laid out on: the screen turned by [rot]. */
+        private val canvasW get() = if (rot == 90 || rot == 270) h else w
+        private val canvasH get() = if (rot == 90 || rot == 270) w else h
 
         /** Colours reported to the system (desktop text, status bar), refreshed while visible. */
         @Volatile private var colors: WallpaperColors? = null
@@ -151,19 +171,27 @@ class WebWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             prefs.registerOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@WebWallpaperService).registerOnSharedPreferenceChangeListener(orientListener)
         }
 
         override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
-            if (key == WebWallpaper.KEY_PATH || key == WebWallpaper.KEY_PRESET) main.post { load() }
+            if (key == WebWallpaper.KEY_PATH || key == WebWallpaper.KEY_PRESET) main.post { if (currentRot() != rot) rebuild() else load() }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             if (web != null && width == w && height == h) return
             w = width; h = height
+            rebuild()
+        }
+
+        /** Rebuilds the page view for the current size and orientation. A turned page is drawn by software: the GPU path can't be turned. */
+        private fun rebuild() {
+            if (w <= 0 || h <= 0) return
+            rot = currentRot()
             teardown()
             loaded = null
-            if (!buildHardware(holder)) buildSoftware()
+            if (rot != 0 || !buildHardware(surfaceHolder)) buildSoftware()
             load()
             if (visible) applyVisible(true)
         }
@@ -196,8 +224,8 @@ class WebWallpaperService : WallpaperService() {
             web = WebView(applicationContext).also {
                 WebWallpaper.configure(it)
                 it.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                it.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
-                it.layout(0, 0, w, h)
+                it.measure(View.MeasureSpec.makeMeasureSpec(canvasW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(canvasH, View.MeasureSpec.EXACTLY))
+                it.layout(0, 0, canvasW, canvasH)
             }
             music = WebMusicDriver(web!!)
             software = true
@@ -253,6 +281,7 @@ class WebWallpaperService : WallpaperService() {
                 )
                 val canvas = Canvas(bmp)
                 canvas.scale(1f / COLOUR_DOWNSCALE, 1f / COLOUR_DOWNSCALE)
+                if (software) turn(canvas)
                 view.draw(canvas)
                 val (base, top) = ColorReport.analyze(bmp)
                 bmp.recycle()
@@ -290,6 +319,7 @@ class WebWallpaperService : WallpaperService() {
         override fun onDestroy() {
             visible = false
             prefs.unregisterOnSharedPreferenceChangeListener(this)
+            Orientation.prefs(this@WebWallpaperService).unregisterOnSharedPreferenceChangeListener(orientListener)
             teardown()
             super.onDestroy()
         }
@@ -301,6 +331,7 @@ class WebWallpaperService : WallpaperService() {
             val canvas = try { holder.lockCanvas() } catch (t: Throwable) { null } ?: return
             try {
                 canvas.drawColor(Color.BLACK)
+                turn(canvas)
                 view.draw(canvas)
             } catch (t: Throwable) {
                 Log.w("WebWallpaper", "draw failed", t)
