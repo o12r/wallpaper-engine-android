@@ -102,6 +102,8 @@
         </service>
 
         <!-- Native GLES renderer for Wallpaper Engine scene wallpapers (libwe_scene.so). -->
+        <receiver android:name=".scene.SnapshotReceiver" android:exported="true" />
+
         <service
             android:name=".scene.SceneWallpaperService"
             android:exported="true"

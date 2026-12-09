@@ -32,7 +32,16 @@ object Orientation {
         e.apply()
     }
 
-    fun isKey(key: String?) = key != null && key.startsWith("o.")
+    fun isKey(key: String?) = key != null && (key.startsWith("o.") || key.startsWith("b.") || key.startsWith("g.") || key.startsWith("e.") || key.startsWith("m.") || key.startsWith("x."))
+
+    /** Brightness of one wallpaper in percent (100 = as drawn), 50..300. */
+    fun brightness(ctx: Context, id: String?): Int = if (id == null) 100 else prefs(ctx).getInt("b.$id", 100)
+
+    fun setBrightness(ctx: Context, id: String, value: Int) {
+        val e = prefs(ctx).edit()
+        if (value == 100) e.remove("b.$id") else e.putInt("b.$id", value.coerceIn(50, 300))
+        e.apply()
+    }
 
     /** The turn to apply now: 0, 90, 180 or 270. [w] x [h] is the wallpaper surface (0 when unknown). */
     fun effective(ctx: Context, setting: Int, w: Int, h: Int): Int {

@@ -10,6 +10,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.Paint
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
@@ -18,6 +21,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
 import android.util.Log
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup
@@ -67,17 +71,33 @@ object WebWallpaper {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
+    /** Whether touches reach the page of wallpaper [id]; on unless switched off in its details. */
+    fun touchEnabled(ctx: Context, id: String?): Boolean = id == null || !Orientation.prefs(ctx).getBoolean("t.$id", false)
+
+    fun setTouchEnabled(ctx: Context, id: String, on: Boolean) {
+        val e = Orientation.prefs(ctx).edit()
+        if (on) e.remove("t.$id") else e.putBoolean("t.$id", true)
+        e.apply()
+    }
+
     fun configure(w: WebView) {
         w.setBackgroundColor(Color.BLACK)
+        w.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                Log.i("WebConsole", "${m.messageLevel()} ${m.sourceId()?.substringAfterLast('/')}:${m.lineNumber()} ${m.message()}"); return true
+            }
+        }
         w.isVerticalScrollBarEnabled = false
         w.isHorizontalScrollBarEnabled = false
         w.overScrollMode = View.OVER_SCROLL_NEVER
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            allowFileAccess = true
-            allowFileAccessFromFileURLs = true
-            allowUniversalAccessFromFileURLs = true
+            // WE-ANDROID: pages are served from a virtual https origin, so no local-file access is granted to scripts.
+            allowFileAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
             setSupportZoom(false)
             builtInZoomControls = false
@@ -121,13 +141,14 @@ class WebWallpaperService : WallpaperService() {
         private var music: WebMusicDriver? = null
         private var vd: VirtualDisplay? = null
         private var presentation: Presentation? = null
+        private var root: View? = null
         private var software = false
         private var loaded: String? = null
         private var w = 0
         private var h = 0
         private var visible = false
         private var rot = 0
-        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { if (currentRot() != rot) rebuild() } }
+        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { if (currentRot() != rot) rebuild() else applyBrightness() } }
 
         private fun currentRot(): Int {
             val id = Orientation.idOf(prefs.getString(WebWallpaper.KEY_PRESET, null) ?: prefs.getString(WebWallpaper.KEY_PATH, null))
@@ -168,7 +189,32 @@ class WebWallpaperService : WallpaperService() {
         /** Launchers and the system UI ask for these to decide text and status bar colours. */
         override fun onComputeColors(): WallpaperColors? = colors
 
+        // WE-ANDROID: test aid. `adb shell am broadcast -a com.weworkshop.app.WEB_EXPORT -p com.weworkshop.app`
+        // draws the live page at full size into files/snapshots/web_<w>x<h>.png (no screen capture).
+        private val exportReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val view = web
+                if (view == null || w <= 0 || h <= 0) { Log.e("WebWallpaper", "export: no page"); return }
+                try {
+                    // WebGL canvases are not part of View.draw, so read the wallpaper surface itself.
+                    val fr = surfaceHolder.surfaceFrame
+                    val bmp = Bitmap.createBitmap(fr.width().coerceAtLeast(1), fr.height().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    android.view.PixelCopy.request(surfaceHolder.surface, bmp, { r ->
+                        try {
+                            val dir = File(getExternalFilesDir(null), "snapshots").apply { mkdirs() }
+                            val out = File(dir, "web_${bmp.width}x${bmp.height}.png")
+                            if (r == android.view.PixelCopy.SUCCESS) {
+                                out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                Log.i("WebWallpaper", "export saved $out loaded=$loaded")
+                            } else Log.e("WebWallpaper", "export PixelCopy result=$r")
+                        } catch (t: Throwable) { Log.e("WebWallpaper", "export failed: ${t.message}", t) }
+                    }, main)
+                } catch (t: Throwable) { Log.e("WebWallpaper", "export failed: ${t.message}", t) }
+            }
+        }
+
         override fun onCreate(surfaceHolder: SurfaceHolder) {
+            registerReceiver(exportReceiver, android.content.IntentFilter("com.weworkshop.app.WEB_EXPORT"), Context.RECEIVER_EXPORTED)
             super.onCreate(surfaceHolder)
             prefs.registerOnSharedPreferenceChangeListener(this)
             Orientation.prefs(this@WebWallpaperService).registerOnSharedPreferenceChangeListener(orientListener)
@@ -185,15 +231,28 @@ class WebWallpaperService : WallpaperService() {
             rebuild()
         }
 
-        /** Rebuilds the page view for the current size and orientation. A turned page is drawn by software: the GPU path can't be turned. */
+        /** Rebuilds the page view for the current size and orientation. A turned page stays on the GPU path: the page view is laid out turned and rotated inside the surface-sized container. */
         private fun rebuild() {
             if (w <= 0 || h <= 0) return
             rot = currentRot()
             teardown()
             loaded = null
-            if (rot != 0 || !buildHardware(surfaceHolder)) buildSoftware()
+            if (!buildHardware(surfaceHolder)) buildSoftware()
             load()
             if (visible) applyVisible(true)
+        }
+
+        private fun gain(): Float = Orientation.brightness(this@WebWallpaperService, Orientation.idOf(prefs.getString(WebWallpaper.KEY_PRESET, null) ?: prefs.getString(WebWallpaper.KEY_PATH, null))) / 100f
+
+        /** Hardware: the page view's layer paint scales the colours. Software: [drawSoftware] does it. */
+        private fun applyBrightness() {
+            val view = web ?: return
+            if (software) return
+            val g = gain()
+            val paint = if (g == 1f) null else Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(g,0f,0f,0f,0f, 0f,g,0f,0f,0f, 0f,0f,g,0f,0f, 0f,0f,0f,1f,0f))) }
+            view.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+            main.removeCallbacks(colourTick)
+            if (visible) main.postDelayed(colourTick, 300)
         }
 
         private fun buildHardware(holder: SurfaceHolder): Boolean = try {
@@ -206,13 +265,19 @@ class WebWallpaperService : WallpaperService() {
             vd = d
             val view = WebView(createDisplayContext(d.display)).also { WebWallpaper.configure(it) }
             val pres = Presentation(this@WebWallpaperService, d.display)
-            pres.setContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            // WE-ANDROID: a landscape canvas is rotated on the GPU (WebGL canvases cannot be software-drawn).
+            val box = FrameLayout(createDisplayContext(d.display))
+            box.addView(view, FrameLayout.LayoutParams(canvasW, canvasH, android.view.Gravity.CENTER))
+            view.rotation = rot.toFloat()
+            root = box
+            pres.setContentView(box, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             pres.window?.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             pres.show()
             presentation = pres
             web = view
             music = WebMusicDriver(view)
             software = false
+            applyBrightness()
             true
         } catch (t: Throwable) {
             Log.w("WebWallpaper", "virtual display failed, falling back to software", t)
@@ -236,7 +301,7 @@ class WebWallpaperService : WallpaperService() {
             music?.stop(); music = null
             try { presentation?.dismiss() } catch (_: Throwable) {}
             presentation = null
-            web?.destroy(); web = null
+            web?.destroy(); web = null; root = null
             vd?.release(); vd = null
         }
 
@@ -247,6 +312,7 @@ class WebWallpaperService : WallpaperService() {
             val f = File(path)
             if (!f.isFile) return
             loaded = "$path|$preset"
+            Log.i("WebWallpaper", "load $path preset=$preset rot=$rot ${w}x$h software=$software")
             colors = null
             music?.load(f, preset?.let(::File))
         }
@@ -282,7 +348,14 @@ class WebWallpaperService : WallpaperService() {
                 val canvas = Canvas(bmp)
                 canvas.scale(1f / COLOUR_DOWNSCALE, 1f / COLOUR_DOWNSCALE)
                 if (software) turn(canvas)
-                view.draw(canvas)
+                val g = gain()
+                val src = if (software) view else (root ?: view)
+                if (g == 1f) src.draw(canvas) else {
+                    val p = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(g,0f,0f,0f,0f, 0f,g,0f,0f,0f, 0f,0f,g,0f,0f, 0f,0f,0f,1f,0f))) }
+                    val n = canvas.saveLayer(0f, 0f, canvasW.toFloat(), canvasH.toFloat(), p)
+                    view.draw(canvas)
+                    canvas.restoreToCount(n)
+                }
                 val (base, top) = ColorReport.analyze(bmp)
                 bmp.recycle()
                 if (base == null) {
@@ -304,6 +377,50 @@ class WebWallpaperService : WallpaperService() {
             runCatching { File(filesDir, "web_status.txt").appendText("${System.currentTimeMillis()} $msg" + System.lineSeparator()) }
         }
 
+        // WE-ANDROID: touch goes to the page. A gesture that starts in the top or bottom edge belongs to the
+        // system (home / recents swipes), so it is ignored until the finger lifts. No finger, no mouse.
+        private var edgeGesture = false
+
+        override fun onTouchEvent(e: MotionEvent) {
+            val view = web ?: return
+            if (w <= 0 || h <= 0) return
+            // WE-ANDROID: the switch is read on every event, so turning touch off stops a running gesture too.
+            val id = Orientation.idOf(prefs.getString(WebWallpaper.KEY_PATH, null)) ?: Orientation.idOf(prefs.getString(WebWallpaper.KEY_PRESET, null))
+            if (!WebWallpaper.touchEnabled(this@WebWallpaperService, id)) {
+                edgeGesture = true
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) Log.i("WebWallpaper", "touch off for $id, ignored")
+                return
+            }
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) edgeGesture = e.y < h * 0.08f || e.y > h * 0.92f
+            if (edgeGesture) return
+            if (!software) {
+                (root ?: view).dispatchTouchEvent(e)
+                return
+            }
+            // The page is not on screen (turned canvas): hand it the same gesture as DOM events.
+            val sx = e.x; val sy = e.y
+            val (cx, cy) = when (rot) {
+                90 -> sy to (w - sx)
+                180 -> (w - sx) to (h - sy)
+                270 -> (h - sy) to sx
+                else -> sx to sy
+            }
+            val (mouse, touch) = when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "mousedown" to "touchstart"
+                MotionEvent.ACTION_MOVE -> "mousemove" to "touchmove"
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> "mouseup" to "touchend"
+                else -> return
+            }
+            val js = "(function(x,y,m,t){var r=window.devicePixelRatio||1;x/=r;y/=r;var el=document.elementFromPoint(x,y)||document.body;" +
+                "var o={bubbles:true,cancelable:true,clientX:x,clientY:y,screenX:x,screenY:y,view:window,buttons:m=='mouseup'?0:1};" +
+                "try{if(t!='touchend'){var tt=new Touch({identifier:1,target:el,clientX:x,clientY:y,pageX:x,pageY:y});" +
+                "el.dispatchEvent(new TouchEvent(t,{bubbles:true,cancelable:true,touches:[tt],targetTouches:[tt],changedTouches:[tt]}))}" +
+                "else{el.dispatchEvent(new TouchEvent(t,{bubbles:true,cancelable:true}))}}catch(_){}" +
+                "el.dispatchEvent(new MouseEvent(m,o));if(m=='mouseup')el.dispatchEvent(new MouseEvent('click',o))})($cx,$cy,'$mouse','$touch')"
+            view.evaluateJavascript(js, null)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) edgeGesture = false
+        }
+
         override fun onVisibilityChanged(v: Boolean) {
             visible = v
             applyVisible(v)
@@ -317,6 +434,7 @@ class WebWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            try { unregisterReceiver(exportReceiver) } catch (_: Throwable) {}
             visible = false
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             Orientation.prefs(this@WebWallpaperService).unregisterOnSharedPreferenceChangeListener(orientListener)
@@ -332,7 +450,13 @@ class WebWallpaperService : WallpaperService() {
             try {
                 canvas.drawColor(Color.BLACK)
                 turn(canvas)
-                view.draw(canvas)
+                val g = gain()
+                if (g == 1f) view.draw(canvas) else {
+                    val p = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(g,0f,0f,0f,0f, 0f,g,0f,0f,0f, 0f,0f,g,0f,0f, 0f,0f,0f,1f,0f))) }
+                    val n = canvas.saveLayer(0f, 0f, canvasW.toFloat(), canvasH.toFloat(), p)
+                    view.draw(canvas)
+                    canvas.restoreToCount(n)
+                }
             } catch (t: Throwable) {
                 Log.w("WebWallpaper", "draw failed", t)
             } finally {

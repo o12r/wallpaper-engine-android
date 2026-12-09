@@ -87,13 +87,62 @@ function vectorClass(keys) {
         copy() { return new Vector(this); }
         equals(other) { return keys.every((key) => this[key] === other[key]); }
         toString() { return keys.map((key) => this[key]).join(' '); }
+        // WE-ANDROID: the rest of the documented Vec2/3/4 members.
+        distanceSqr(other) { return this.subtract(other).lengthSqr(); }
+        isFinite() { return keys.every((key) => Number.isFinite(this[key])); }
+        sign() { return this.map(Math.sign); }
+        fract() { return this.map((a) => a - Math.floor(a)); }
+        mod(other) { return this.zip(other, (a, b) => a - b * Math.floor(a / b)); }
+        step(edge) { return this.zip(edge, (a, b) => (a < b ? 0 : 1)); }
+        clamp(low, high) {
+            const lows = new Vector(low), highs = new Vector(high);
+            const out = new Vector();
+            for (const key of keys) {
+                out[key] = Math.min(Math.max(this[key], lows[key]), highs[key]);
+            }
+            return out;
+        }
+        smoothStep(low, high) {
+            const lows = new Vector(low), highs = new Vector(high);
+            const out = new Vector();
+            for (const key of keys) {
+                const t = Math.min(Math.max((this[key] - lows[key]) / (highs[key] - lows[key]), 0), 1);
+                out[key] = t * t * (3 - 2 * t);
+            }
+            return out;
+        }
+        project(other) {
+            const length = other.lengthSqr ? other.lengthSqr() : new Vector(other).lengthSqr();
+            return length > 0 ? new Vector(other).multiply(this.dot(other) / length) : new Vector();
+        }
+        angleBetween(other) {
+            const scale = this.length() * new Vector(other).length();
+            return scale > 0 ? Math.acos(Math.min(Math.max(this.dot(other) / scale, -1), 1)) * 180 / Math.PI : 0;
+        }
+        refract(normal, eta) {
+            const n = new Vector(normal), d = this.dot(n);
+            const k = 1 - eta * eta * (1 - d * d);
+            return k < 0 ? new Vector() : this.multiply(eta).subtract(n.multiply(eta * d + Math.sqrt(k)));
+        }
     }
+    // Compared with an epsilon, as documented.
+    Vector.prototype.equals = function (other) {
+        return keys.every((key) => Math.abs(this[key] - finite(other[key], NaN)) < 1e-6);
+    };
     return Vector;
 }
 const Vec2 = vectorClass(['x', 'y']);
 const Vec3 = vectorClass(['x', 'y', 'z']);
 const Vec4 = vectorClass(['x', 'y', 'z', 'w']);
 Vec2.prototype.perpendicular = function () { return new Vec2(-this.y, this.x); };
+Vec3.fromSpherical = (r, theta, phi) => {
+    const t = theta * Math.PI / 180, p = phi * Math.PI / 180;
+    return new Vec3(r * Math.sin(t) * Math.sin(p), r * Math.cos(t), r * Math.sin(t) * Math.cos(p));
+};
+Vec3.prototype.toSpherical = function () {
+    const r = this.length();
+    return r > 0 ? new Vec3(r, Math.acos(Math.min(Math.max(this.y / r, -1), 1)) * 180 / Math.PI, Math.atan2(this.x, this.z) * 180 / Math.PI) : new Vec3();
+};
 Vec3.prototype.cross = function (o) {
     return new Vec3(this.y * o.z - this.z * o.y, this.z * o.x - this.x * o.z, this.x * o.y - this.y * o.x);
 };
@@ -105,6 +154,11 @@ let sizes = [];
 // Text layers' words, null for other objects, and the text layers whose words changed.
 let texts = [];
 const written = new Set();
+// WE-ANDROID: text layers' fonts and background colours, null for other objects (and for
+// backgrounds that aren't drawn), and those that changed.
+let faces = [];
+let grounds = [];
+const restyled = new Map();
 // Layers' effects as [object, place in its list, name, why it can't be drawn or null], whether
 // each is shown, and the values
 // scripts are on, each as { count, numbers }: a count of 0 is a flag.
@@ -161,6 +215,29 @@ class Layer {
             written.add(this.index);
         }
     }
+    get font() { return faces[this.index] ?? undefined; }
+    set font(value) {
+        const name = String(value).slice(0, 256).toWellFormed();
+        if (typeof faces[this.index] === 'string' && faces[this.index] !== name) {
+            faces[this.index] = name;
+            restyled.set(`font ${this.index}`, name);
+        }
+    }
+    get backgroundcolor() {
+        const held = grounds[this.index];
+        return held ? new Vec3(held[0], held[1], held[2]) : undefined;
+    }
+    set backgroundcolor(value) {
+        const held = grounds[this.index];
+        if (!held || value === null || typeof value !== 'object') {
+            return;
+        }
+        const next = ['x', 'y', 'z'].map((key, at) => finite(value[key], held[at]));
+        if (next.some((part, at) => part !== held[at])) {
+            grounds[this.index] = next;
+            restyled.set(`ground ${this.index}`, next.join(' '));
+        }
+    }
     get size() { return new Vec2(sizes[2 * this.index], sizes[2 * this.index + 1]); }
     getParent() { return parents[this.index] < 0 ? null : layers[parents[this.index]]; }
     getEffect(which) {
@@ -168,6 +245,11 @@ class Layer {
             && (typeof which === 'string' ? name === which : place === which));
         return found < 0 ? null : effects[found];
     }
+    // WE-ANDROID: no parallax depth is kept per layer; reads as none.
+    get parallaxDepth() { return new Vec2(0, 0); }
+    // For a flat scene only the turn about z is seen, which this does exactly.
+    rotateObjectSpace(angles) { this.angles = this.angles.add(angles); }
+    getChildren() { return layers.filter((layer) => parents[layer.index] === this.index); }
     getEffectCount() { return effectList.filter(([object]) => object === this.index).length; }
     getAnimation(name) { return animation((timeline) => timeline.object === this.index && timeline.effect < 0, name); }
 }
@@ -234,7 +316,7 @@ function shownFrame(timeline) {
 }
 function play(timeline, frametime) {
     if (timeline.playing) {
-        timeline.position += frametime * timeline.fps;
+        timeline.position += frametime * timeline.fps * timeline.rate;
         if (timeline.mode === 'single' && timeline.position >= timeline.length) {
             timeline.position = timeline.length;
             timeline.playing = false;
@@ -266,7 +348,11 @@ function animation(chosen, name) {
     return watched({
         get name() { return timeline.name; },
         get frameCount() { return timeline.length; },
-        get rate() { return timeline.fps; },
+        get fps() { return timeline.fps; },
+        get duration() { return timeline.length / timeline.fps; },
+        // WE-ANDROID: the speed factor, 1 as the file has it.
+        get rate() { return timeline.rate; },
+        set rate(value) { timeline.rate = finite(value, timeline.rate); },
         play() {
             if (timeline.mode === 'single' && timeline.position >= timeline.length) {
                 timeline.position = 0;
@@ -320,6 +406,12 @@ function read(script) {
     if (script.property === 'text') {
         return texts[script.object];
     }
+    if (script.property === 'font') {
+        return faces[script.object];
+    }
+    if (script.property === 'backgroundcolor') {
+        return layers[script.object].backgroundcolor;
+    }
     const at = slots[script.property];
     if (at === VISIBLE) {
         return layers[script.object].visible;
@@ -358,11 +450,14 @@ function schedule(callback, delay, repeat) {
     }
     const timer = { id: nextTimer++, callback, every: Math.max(finite(delay, 0), 1) / 1000, repeat, due: engine.runtime + Math.max(finite(delay, 0), 0) / 1000 };
     timers.push(timer);
-    const handle = { id: timer.id, stop() { timer.stopped = true; } };
+    // Documented as a function that stops the timer; the object form still works.
+    const handle = () => { timer.stopped = true; };
+    handle.id = timer.id;
+    handle.stop = handle;
     return handle;
 }
 function cancel(handle) {
-    const id = handle !== null && typeof handle === 'object' ? handle.id : handle;
+    const id = handle !== null && (typeof handle === 'object' || typeof handle === 'function') ? handle.id : handle;
     for (const timer of timers) {
         if (timer.id === id) {
             timer.stopped = true;
@@ -390,25 +485,48 @@ const engine = watched({
     setInterval: (callback, delay) => schedule(callback, delay, true),
     clearTimeout: cancel,
     clearInterval: cancel,
-    isDesktopDevice: () => true,
-    isMobileDevice: () => false,
+    isDesktopDevice: () => false,
+    isMobileDevice: () => true,
     isWallpaper: () => true,
     isScreensaver: () => false,
     isRunningInEditor: () => false,
+    // WE-ANDROID: the host's screen shape, and no desktop shortcuts to open.
+    isPortrait: () => screen.y > screen.x,
+    isLandscape: () => screen.x >= screen.y,
+    openUserShortcut: () => false,
+    // Assets are all found in the scene's package already; this only names one.
+    registerAsset: (file) => ({ file: String(file) }),
 }, 'engine');
 
 const thisScene = watched({
     getLayer(name) {
+        if (typeof name === 'number') {
+            return layers[name] ?? null;
+        }
         return layers.find((layer) => layer.name === name) ?? null;
     },
     getLayerCount: () => layers.length,
-    getLayerIndex: (layer) => layers.indexOf(layer),
+    getLayerIndex: (layer) => (typeof layer === 'string' ? layers.findIndex((one) => one.name === layer) : layers.indexOf(layer)),
+    // WE-ANDROID: layers can't be added or reordered while running; destroying hides.
+    enumerateLayers: () => layers.slice(),
+    destroyLayer(which) {
+        const layer = typeof which === 'object' ? which : thisScene.getLayer(which);
+        if (!layer) {
+            return false;
+        }
+        layer.visible = false;
+        return true;
+    },
+    sortLayer: () => false,
 }, 'thisScene');
 
+const pointer = { x: 0.5, y: 0.5, down: false };
+
 const input = watched({
-    get cursorWorldPosition() { return new Vec3(canvas.x / 2, canvas.y / 2, 0); },
-    get cursorScreenPosition() { return new Vec2(screen.x / 2, screen.y / 2); },
-    cursorLeftDown: false,
+    // WE-ANDROID: the host's touch, as a share of the screen (y down); centre and up when none.
+    get cursorWorldPosition() { return new Vec3(canvas.x * pointer.x, canvas.y * (1 - pointer.y), 0); },
+    get cursorScreenPosition() { return new Vec2(screen.x * pointer.x, screen.y * pointer.y); },
+    get cursorLeftDown() { return pointer.down; },
 }, 'input');
 
 const stored = new Map();
@@ -443,8 +561,10 @@ Object.defineProperty(globalThis, '__world', { writable: false, configurable: fa
     // Objects as [name, parent index or -1, width, height], their state, flattened, and
     // their words; effects as [object, place, name, shown, why it can't be drawn or null],
     // and the first values of those scripts are on, as [count, four numbers].
-    setup({ objects, initial, words, width, height, user, layered, scripted, timelines: animated }) {
+    setup({ objects, initial, words, faces: fonts, grounds: backgrounds, width, height, user, layered, scripted, timelines: animated }) {
         texts = words;
+        faces = fonts ?? [];
+        grounds = (backgrounds ?? []).map((held) => (held ? held.slice() : null));
         effectList = layered.map(([object, place, name, , why]) => [object, place, name, why ?? null]);
         shown = Uint8Array.from(layered.map((effect) => (effect[3] ? 1 : 0)));
         layered.forEach((_, slot) => effects.push(watched(new Effect(slot), 'effect')));
@@ -462,7 +582,7 @@ Object.defineProperty(globalThis, '__world', { writable: false, configurable: fa
             const width = value >= 0 ? 4 : property === 'alpha' || property === 'brightness' ? 1 : 3;
             const base = value >= 0 ? values[value].numbers.slice()
                 : Array.from(state.slice(object * STRIDE + slots[property], object * STRIDE + slots[property] + width));
-            timelines.push({ ...timeline, object, property, value, effect, base, playing: !timeline.paused, position: 0 });
+            timelines.push({ ...timeline, object, property, value, effect, base, playing: !timeline.paused, position: 0, rate: 1 });
         }
     },
     layer: (index) => layers[index],
@@ -493,7 +613,12 @@ Object.defineProperty(globalThis, '__world', { writable: false, configurable: fa
     // A script on an object's value, on whether effect `shown` is, or on value `value`;
     // the others are -1. `label` names it in a failure.
     add(object, label, property, shown, value, exports) {
-        scripts.push({ object, label, property, shown, value, init: exports.init, update: exports.update, started: false, error: null });
+        scripts.push({ object, label, property, shown, value, init: exports.init, update: exports.update, applyUserProperties: exports.applyUserProperties, resizeScreen: exports.resizeScreen, size: '', started: false, error: null });
+    },
+    cursor(x, y, down) {
+        pointer.x = x;
+        pointer.y = y;
+        pointer.down = down;
     },
     tick(runtime, frametime, daytime, width, height, spectrum) {
         engine.runtime = runtime;
@@ -534,6 +659,16 @@ Object.defineProperty(globalThis, '__world', { writable: false, configurable: fa
                             write(script, value);
                         }
                     }
+                    // WE-ANDROID: the user's values, once as the scene starts.
+                    if (typeof script.applyUserProperties === 'function') {
+                        script.applyUserProperties(engine.userProperties);
+                    }
+                    script.size = screen.toString();
+                } else if (script.size !== screen.toString()) {
+                    script.size = screen.toString();
+                    if (typeof script.resizeScreen === 'function') {
+                        script.resizeScreen();
+                    }
                 }
                 if (typeof script.update === 'function') {
                     const value = script.update(read(script));
@@ -551,6 +686,16 @@ Object.defineProperty(globalThis, '__world', { writable: false, configurable: fa
     written() {
         const changed = [...written].map((index) => [String(index), texts[index]]);
         written.clear();
+        return changed;
+    },
+    // WE-ANDROID: text layers whose font or background colour changed since this was last
+    // asked, as ['font' or 'ground', object index, font name or "r g b"].
+    styled() {
+        const changed = [...restyled].map(([key, value]) => {
+            const [kind, index] = key.split(' ');
+            return [kind, index, value];
+        });
+        restyled.clear();
         return changed;
     },
     // Scripts that threw, as [object index, property, message]; they don't run again.

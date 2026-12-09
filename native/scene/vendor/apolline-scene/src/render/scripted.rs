@@ -20,6 +20,15 @@ pub(super) struct Wiring {
     tunes: Vec<Vec<(usize, &'static str)>>,
     /// Which of them is the bloom's strength, if scripts drive it.
     bloom: Option<usize>,
+    /// WE-ANDROID: the scene settings they drive, by key, and where in `Scene::driven`.
+    scene: Vec<(&'static str, usize)>,
+    /// WE-ANDROID: the sounds whose volume they drive: the object and where.
+    sounds: Vec<(usize, usize)>,
+    /// WE-ANDROID: image layers' animation layers as the scene gives them, for each object
+    /// with one scripts drive, and each driven value: where, the object, the animation
+    /// layer and what of it.
+    animations: HashMap<usize, Vec<(crate::puppet::Posed, bool)>>,
+    animated: Vec<(usize, usize, usize, &'static str)>,
 }
 
 impl Wiring {
@@ -57,7 +66,7 @@ impl Wiring {
             .iter()
             .map(|driven| match &driven.knob {
                 Knob::Effect { effect, pass, name } => Some((driven.object, *effect, *pass, name)),
-                Knob::Override(_) | Knob::Scene(_) => None,
+                Knob::Override(_) | Knob::Scene(_) | Knob::Animation { .. } | Knob::Volume => None,
             })
             .map(|knob| {
                 let mut found = Vec::new();
@@ -97,7 +106,29 @@ impl Wiring {
                     .collect()
             })
             .collect();
+        // WE-ANDROID
+        let mut scenic = Vec::new();
+        let mut sounds = Vec::new();
+        let mut animated = Vec::new();
+        let mut animations = HashMap::new();
+        for (slot, driven) in scene.driven.iter().enumerate() {
+            match &driven.knob {
+                Knob::Scene(key) => scenic.push((*key, slot)),
+                Knob::Volume => sounds.push((driven.object, slot)),
+                Knob::Animation { layer, key } => {
+                    animated.push((slot, driven.object, *layer, *key));
+                    if let Some(held) = scene.animation_layers.get(driven.object) {
+                        animations.insert(driven.object, held.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
         Wiring {
+            scene: scenic,
+            sounds,
+            animations,
+            animated,
             switches,
             knobs,
             tunes,
@@ -111,6 +142,51 @@ impl Wiring {
     /// The bloom's strength as the scripts now have it, if they drive it.
     pub fn bloom(&self, values: &[[f32; 4]]) -> Option<f32> {
         values.get(self.bloom?).map(|value| value[0])
+    }
+
+    /// WE-ANDROID: a scene setting as the scripts now have it, if they drive it.
+    pub fn setting(&self, values: &[[f32; 4]], key: &str) -> Option<[f32; 4]> {
+        let &(_, slot) = self.scene.iter().find(|(name, _)| *name == key)?;
+        values.get(slot).copied()
+    }
+
+    /// WE-ANDROID: each driven sound's object and volume, as the scripts now have them.
+    pub fn volumes(&self, values: &[[f32; 4]]) -> Vec<(usize, f32)> {
+        self.sounds
+            .iter()
+            .filter_map(|&(object, slot)| Some((object, values.get(slot)?[0].max(0.0))))
+            .collect()
+    }
+
+    /// WE-ANDROID: gives puppets the animation layers' rates, blends and visibility the
+    /// scripts now have.
+    pub fn pose(&self, layers: &mut [Drawn], values: &[[f32; 4]]) {
+        for (&object, held) in &self.animations {
+            let mut now = held.clone();
+            for &(slot, at, layer, key) in &self.animated {
+                let (Some(entry), Some(value)) = (now.get_mut(layer), values.get(slot)) else {
+                    continue;
+                };
+                if at != object {
+                    continue;
+                }
+                match key {
+                    "rate" => entry.0.rate = value[0],
+                    "blend" => entry.0.blend = value[0].clamp(0.0, 1.0),
+                    _ => entry.1 = value[0] != 0.0,
+                }
+            }
+            let playing: Vec<_> = now
+                .into_iter()
+                .filter(|(_, shown)| *shown)
+                .map(|(posed, _)| posed)
+                .collect();
+            for layer in layers.iter_mut().filter(|layer| layer.object == object) {
+                if let Some(rig) = layer.rig.as_mut() {
+                    rig.play(&playing);
+                }
+            }
+        }
     }
 
     /// Shows and hides effects and sets their values as the scripts now have them; a layer

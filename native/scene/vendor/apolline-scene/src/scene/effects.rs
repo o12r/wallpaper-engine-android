@@ -150,6 +150,10 @@ pub(crate) enum Knob {
     Override(&'static str),
     /// One of the scene's own settings.
     Scene(&'static str),
+    /// WE-ANDROID: an animation layer's `rate`, `blend` or `visible`.
+    Animation { layer: usize, key: &'static str },
+    /// WE-ANDROID: a sound's volume.
+    Volume,
 }
 
 impl Driven {
@@ -162,6 +166,11 @@ impl Driven {
             },
             Target::Override(key) => Knob::Override(key),
             Target::Scene(key) => Knob::Scene(key),
+            Target::Animation { layer, key } => Knob::Animation {
+                layer: *layer,
+                key,
+            },
+            Target::Volume => Knob::Volume,
             _ => return None,
         };
         Some(Driven { object, knob })

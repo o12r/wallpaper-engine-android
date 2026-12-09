@@ -41,7 +41,7 @@ class RotatedTarget {
     }
 
     /** Copies the target onto the default framebuffer ([screenW] x [screenH]) turned clockwise by [rot] degrees. */
-    fun blit(rot: Int, screenW: Int, screenH: Int) {
+    fun blit(rot: Int, screenW: Int, screenH: Int, gain: Float = 1f) {
         if (prog == 0) prog = link(VERTEX, FRAGMENT)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
         GL.glViewport(0, 0, screenW, screenH)
@@ -54,6 +54,7 @@ class RotatedTarget {
         GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
         GL.glUniform1i(GL.glGetUniformLocation(prog, "tex"), 0)
         GL.glUniform1i(GL.glGetUniformLocation(prog, "rot"), rot)
+        GL.glUniform1f(GL.glGetUniformLocation(prog, "gain"), gain)
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
     }
 
@@ -101,6 +102,7 @@ void main() {
 precision mediump float;
 uniform sampler2D tex;
 uniform int rot;
+uniform float gain;
 in vec2 p;
 out vec4 o;
 void main() {
@@ -108,7 +110,7 @@ void main() {
     if (rot == 90) c = vec2(-p.y, p.x);
     else if (rot == 180) c = -p;
     else if (rot == 270) c = vec2(p.y, -p.x);
-    o = vec4(texture(tex, c * 0.5 + 0.5).rgb, 1.0);
+    o = vec4(clamp(texture(tex, c * 0.5 + 0.5).rgb * gain, 0.0, 1.0), 1.0);
 }"""
     }
 }

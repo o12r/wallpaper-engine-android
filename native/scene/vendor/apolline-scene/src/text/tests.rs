@@ -31,6 +31,9 @@ fn words(text: &str) -> Text {
         width: None,
         rows: None,
         ellipsis: false,
+        opaque: false,
+        background: [0.0; 3],
+        font_scripted: false,
     }
 }
 
@@ -145,6 +148,9 @@ fn lines_wrap_at_the_widest_and_stop_at_the_most_rows() {
     let cut = Text {
         rows: Some(1),
         ellipsis: true,
+        opaque: false,
+        background: [0.0; 3],
+        font_scripted: false,
         ..text.clone()
     };
     let cut_lines = self::lettering(&cut).lines(&text.text);

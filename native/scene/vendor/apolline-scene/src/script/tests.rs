@@ -484,3 +484,29 @@ fn a_timeline_on_a_particle_override_plays_into_its_value() {
         stage.effects().1
     );
 }
+
+// WE-ANDROID: the documented parts of the scripting API that were missing.
+#[test]
+fn documented_engine_scene_vector_and_lifecycle_members_exist() {
+    let source = scripted(
+        "let seen = 0;\n\
+         export function init() { seen = 1; }\n\
+         export function applyUserProperties(p) { seen += 10; }\n\
+         export function update(value) {\n\
+           const v = new Vec3(3, 0, 4);\n\
+           const ok = engine.isLandscape() && !engine.isPortrait() && engine.openUserShortcut('x') === false\n\
+             && thisScene.enumerateLayers().length === thisScene.getLayerCount()\n\
+             && thisScene.getLayer(0) !== null && v.distanceSqr(new Vec3(0)) === 25\n\
+             && v.clamp(0, 1).x === 1 && new Vec3(-1, 0, 2).sign().x === -1\n\
+             && typeof engine.setTimeout(() => {}, 5) === 'function'\n\
+             && typeof engine.registerAsset('models/a.json') === 'object';\n\
+           value.x = seen; value.y = ok ? 1 : 0; return value;\n\
+         }",
+    );
+    let scene = scene(&format!(
+        r#"[{{"image": "a.json", "origin": {{"script": {source}, "value": "0 0 0"}}}}]"#
+    ));
+    let mut stage = stage(&scene);
+    let pose = stage.tick(at(1.0))[0].origin;
+    assert_eq!(pose, [11.0, 1.0, 0.0]);
+}

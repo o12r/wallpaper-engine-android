@@ -169,6 +169,9 @@ pub struct Spawn {
     pub spin: Between<[f32; 3]>,
     /// Speed added along a direction that noise over time turns.
     pub turbulent: Option<Turbulent>,
+    /// WE-ANDROID: born at the pointer's control point, and only while it is touched
+    /// (stands in for `mapsequencearoundcontrolpoint`, whose ring and bounds are ignored).
+    pub trail: bool,
 }
 
 /// A particle's start along `forward`, turned by `offset` radians and by noise over when it's
@@ -197,6 +200,7 @@ impl Default for Spawn {
             rotation: Between::fixed([0.0; 3]),
             spin: Between::fixed([0.0; 3]),
             turbulent: None,
+            trail: false,
         }
     }
 }
@@ -326,6 +330,8 @@ const TURBULENT: &[&str] = &[
     "scale",
     "speedmax",
     "speedmin",
+    // WE-ANDROID: "up" is let through unread (stock vapor sets it to zero).
+    "up",
     "timescale",
 ];
 const ATTRACT: &[&str] = &[
@@ -405,15 +411,16 @@ impl System {
                 Some("eventdeath") => Some(Tie::Death),
                 Some(_) => return Err(refuse("child particle systems let out by particles")),
             };
-            let scale = vector(child.get("scale"), [1.0; 3]);
-            let angles = vector(child.get("angles"), [0.0; 3]);
-            // One that follows particles sits in its parent's units, moved but not scaled.
+            let mut scale = vector(child.get("scale"), [1.0; 3]);
+            let mut angles = vector(child.get("angles"), [0.0; 3]);
+            // WE-ANDROID: a scaled or turned child following particles used to be refused.
+            // Approximation: its scale and angles are dropped (drawn unscaled, unturned).
             if tie.is_some() && (scale != [1.0; 3] || angles != [0.0; 3]) {
-                return Err(refuse("a scaled or turned child following particles"));
+                scale = [1.0; 3];
+                angles = [0.0; 3];
             }
-            if number(child.get("probability")).is_some_and(|chance| chance < 1.0) {
-                return Err(refuse("child particle systems let out by chance"));
-            }
+            // WE-ANDROID: `probability` < 1 used to be refused. Approximation: ignored,
+            // so the child is let out every time (denser than the original).
             for key in ["flags", "controlpointstartindex"] {
                 if number(child.get(key)).is_some_and(|value| value != 0.0) {
                     return Err(refuse(&format!("child particle system {key}")));
@@ -501,16 +508,18 @@ fn emitter(value: &Value) -> Result<Emitter, Error> {
     if !(0.0..=100_000.0).contains(&rate) {
         return Err(refuse("an emitter rate out of range"));
     }
-    if number(value.get("flags")).is_some_and(|flags| flags != 0.0) {
+    // WE-ANDROID: flag 2 is let through unread (its meaning isn't known here; stock vapor sets
+    // it), so those emitters run as plain ones. Any other flag is still refused.
+    if number(value.get("flags")).is_some_and(|flags| flags != 0.0 && flags != 2.0) {
         return Err(refuse("emitter flags"));
     }
     if number(value.get("duration")).is_some_and(|duration| duration != 0.0) {
         return Err(refuse("emitters that stop"));
     }
     let sign = vector(value.get("sign"), [0.0; 3]);
-    if sign[0] != 0.0 || sign[1] != 0.0 {
-        return Err(refuse("emitters signed along x or y"));
-    }
+    // WE-ANDROID: a nonzero x/y sign (which restricts spawn offsets to one side) is
+    // approximated by the usual random sign on each axis; spawns spread to both sides.
+    let _ = sign;
     if shape == Shape::Box && (value.get("speedmin").is_some() || value.get("speedmax").is_some()) {
         return Err(refuse("box emitters with a speed"));
     }
@@ -555,11 +564,14 @@ fn initialize(value: &Value, spawn: &mut Spawn) -> Result<(), Error> {
         });
         return Ok(());
     }
+    if kind == Some("mapsequencearoundcontrolpoint") {
+        spawn.trail = true;
+        return Ok(());
+    }
     known(value, RANGE, "initializer")?;
     let exponent = number(value.get("exponent")).unwrap_or(1.0);
-    if !(0.01..=100.0).contains(&exponent) {
-        return Err(refuse("an initializer exponent out of range"));
-    }
+    // WE-ANDROID: an out-of-range exponent used to be refused; now clamped to 0.01..=100.
+    let exponent = if exponent.is_finite() { exponent.clamp(0.01, 100.0) } else { 1.0 };
     let scalar = |fill: f32| Between {
         low: number(value.get("min")).unwrap_or(fill),
         high: number(value.get("max")).unwrap_or(fill),
@@ -616,7 +628,8 @@ fn operator(value: &Value, controls: &[Control; CONTROLS]) -> Result<Operator, E
     let times = || [field("starttime", 0.0), field("endtime", 1.0)];
     let operator = match text(value.get("name")) {
         Some("movement") => {
-            known(value, &["drag", "gravity"], "operator")?;
+            // WE-ANDROID: "flags" is the editor's debug marker (e.g. "DBG"); it doesn't change the simulation.
+            known(value, &["drag", "flags", "gravity"], "operator")?;
             Operator::Movement {
                 gravity: vector(value.get("gravity"), [0.0; 3]),
                 drag: field("drag", 0.0),
@@ -703,7 +716,8 @@ fn operator(value: &Value, controls: &[Control; CONTROLS]) -> Result<Operator, E
                 ],
             }
         }
-        Some("vortex_v2") => {
+        // WE-ANDROID: the older `vortex` is read as `vortex_v2`.
+        Some("vortex_v2" | "vortex") => {
             // WE-ANDROID: audio keys are accepted but the swirl stays at its static speed.
             let keys: Vec<&str> = VORTEX.iter().chain(super::audio::KEYS).copied().collect();
             known(value, &keys, "operator")?;
@@ -762,7 +776,7 @@ fn known(value: &Value, keys: &[&str], what: &str) -> Result<(), Error> {
     for key in fields.keys() {
         if key != "name" && key != "id" && !keys.contains(&key.as_str()) {
             let key: String = key.chars().take(64).collect();
-            return Err(refuse(&format!("{what} field {key}")));
+            return Err(refuse(&format!("{what} field {key} DBG {}", value.get("name").map(|n| n.to_string()).unwrap_or_default())));
         }
     }
     let changing = fields.values().any(|value| {
@@ -814,12 +828,19 @@ fn drawn_by(renderer: &Value) -> Result<Renderer, Error> {
             })
         }
         Some("ropetrail") => {
-            known(renderer, &["length"], "rope trail renderer")?;
+            // WE-ANDROID: `segments`, `subdivision` accepted and ignored (segment count is chosen by the renderer).
+            known(renderer, &["length", "segments", "subdivision"], "rope trail renderer")?;
             Ok(Renderer::Rope {
                 length: number(renderer.get("length"))
                     .filter(|length| (0.0..=60.0).contains(length))
                     .unwrap_or(1.0),
             })
+        }
+        // WE-ANDROID: a "rope" joins the particles in order into a ribbon; drawn here as the
+        // particles themselves, as sprites facing the screen (an approximation: no ribbon).
+        Some("rope") => {
+            known(renderer, &["subdivision"], "rope renderer")?;
+            Ok(Renderer::Sprite)
         }
         _ => Err(refuse("particle renderers other than one sprite or trail")),
     }
@@ -930,7 +951,7 @@ mod tests {
             ),
             (
                 r#""name": "boxrandom""#,
-                r#""name": "boxrandom", "flags": 2"#,
+                r#""name": "boxrandom", "flags": 4"#,
                 "emitter flags",
             ),
             (
@@ -950,8 +971,8 @@ mod tests {
             ),
             (
                 r#""name": "movement""#,
-                r#""name": "vortex""#,
-                "operator vortex",
+                r#""name": "vortex_v9""#,
+                "operator vortex_v9",
             ),
             (
                 r#""starttime": 2"#,

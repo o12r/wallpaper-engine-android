@@ -51,12 +51,12 @@ class VideoWallpaperService : WallpaperService() {
         /** Shade, blur, saturation and upscaling settings; read by the effects on the GL thread. */
         @Volatile private var look = WallpaperPrefs.shown(this@VideoWallpaperService)
         private var builtStructure: List<Any>? = null
-        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { onLookChanged() } }
+        private val orientListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (Orientation.isKey(k)) main.post { when { k!!.startsWith("m.") -> applySettings(); k.startsWith("x.") -> notifyColors(); else -> onLookChanged() } } }
         private var surfaceWidth = 0
         private var surfaceHeight = 0
 
         override fun onComputeColors(): WallpaperColors? {
-            val darkText = when (WallpaperPrefs.statusText(this@VideoWallpaperService)) {
+            val darkText = when (WallpaperPrefs.statusText(this@VideoWallpaperService, WallpaperPrefs.selectedPath(this@VideoWallpaperService))) {
                 WallpaperPrefs.TEXT_DARK -> true
                 WallpaperPrefs.TEXT_LIGHT -> false
                 else -> colors?.darkText(look) ?: return null
@@ -161,7 +161,7 @@ class VideoWallpaperService : WallpaperService() {
 
         private fun applySettings() {
             val p = player ?: return
-            p.volume = if (WallpaperPrefs.muted(this@VideoWallpaperService)) 0f else 1f
+            p.volume = if (WallpaperPrefs.muted(this@VideoWallpaperService, WallpaperPrefs.selectedPath(this@VideoWallpaperService))) 0f else 1f
             // Crop to fill. (MediaCodec's SCALE_TO_FIT stretches instead of letterboxing.)
             p.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         }
@@ -226,7 +226,7 @@ class VideoWallpaperService : WallpaperService() {
             /** Whether status bar text should be dark, with [look]'s shade over the top. */
             fun darkText(look: WallpaperLook = WallpaperLook()): Boolean {
                 val a = look.shade / 100.0
-                val lum = topLuminance * (1 - a) + (if (look.shadeWhite) a else 0.0)
+                val lum = (topLuminance * look.brightness / 100.0).coerceAtMost(1.0) * (1 - a) + (if (look.shadeWhite) a else 0.0)
                 return lum >= DARK_TEXT_LUMINANCE
             }
         }
@@ -400,12 +400,27 @@ object WallpaperPrefs {
     }
 
     fun selectedPath(ctx: Context): String? = prefs(ctx).getString(KEY_PATH, null)
-    fun muted(ctx: Context) = prefs(ctx).getBoolean(KEY_MUTED, true)
-    fun setMuted(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_MUTED, v).apply()
+    // WE-ANDROID: mute, status text color and effects are per wallpaper (Orientation prefs "m.<id>", "t.<id>", "e.<id>");
+    // the old global values only remain as the default for a wallpaper that has none of its own.
+    fun muted(ctx: Context, path: String?): Boolean {
+        val id = Orientation.idOf(path) ?: return prefs(ctx).getBoolean(KEY_MUTED, true)
+        val o = Orientation.prefs(ctx)
+        return if (o.contains("m.$id")) o.getBoolean("m.$id", true) else prefs(ctx).getBoolean(KEY_MUTED, true)
+    }
+    fun setMuted(ctx: Context, path: String?, v: Boolean) {
+        val id = Orientation.idOf(path) ?: return
+        Orientation.prefs(ctx).edit().putBoolean("m.$id", v).apply()
+    }
 
     /** Status bar text color over the wallpaper: [TEXT_AUTO], [TEXT_DARK] or [TEXT_LIGHT]. */
-    fun statusText(ctx: Context): String = prefs(ctx).getString(KEY_STATUS_TEXT, TEXT_AUTO) ?: TEXT_AUTO
-    fun setStatusText(ctx: Context, v: String) = prefs(ctx).edit().putString(KEY_STATUS_TEXT, v).apply()
+    fun statusText(ctx: Context, path: String?): String {
+        val id = Orientation.idOf(path) ?: return prefs(ctx).getString(KEY_STATUS_TEXT, TEXT_AUTO) ?: TEXT_AUTO
+        return Orientation.prefs(ctx).getString("x.$id", null) ?: prefs(ctx).getString(KEY_STATUS_TEXT, TEXT_AUTO) ?: TEXT_AUTO
+    }
+    fun setStatusText(ctx: Context, path: String?, v: String) {
+        val id = Orientation.idOf(path) ?: return
+        Orientation.prefs(ctx).edit().putString("x.$id", v).apply()
+    }
 
     const val KEY_SHADE = "shade"
     const val KEY_SHADE_WHITE = "shade_white"
@@ -422,10 +437,11 @@ object WallpaperPrefs {
 
     /** [look] with the wallpaper's own orientation turned in, which is what is actually on screen. */
     fun shown(ctx: Context, video: File? = null, w: Int = 0, h: Int = 0): WallpaperLook {
-        val l = look(ctx)
+        val l = lookOf(ctx, video?.absolutePath ?: selectedPath(ctx))
         val id = Orientation.idOf(video?.absolutePath ?: selectedPath(ctx))
         val extra = Orientation.effective(ctx, Orientation.get(ctx, id), w, h)
-        return if (extra == 0) l else l.copy(rotation = (l.rotation + extra) % 360)
+        val b = Orientation.brightness(ctx, id)
+        return if (extra == 0 && b == 100) l else l.copy(rotation = (l.rotation + extra) % 360, brightness = b)
     }
 
     fun look(ctx: Context): WallpaperLook = prefs(ctx).let {
@@ -444,12 +460,29 @@ object WallpaperPrefs {
         )
     }
 
-    fun setLook(ctx: Context, l: WallpaperLook) = prefs(ctx).edit()
-        .putInt(KEY_SHADE, l.shade).putInt(KEY_BLUR, l.blur).putInt(KEY_SATURATION, l.saturation)
-        .putBoolean(KEY_UPSCALE, l.upscale).putInt(KEY_ROTATION, l.rotation)
-        .putBoolean(KEY_FLIP_H, l.flipH).putBoolean(KEY_FLIP_V, l.flipV)
-        .putFloat(KEY_ZOOM, l.zoom).putFloat(KEY_PAN_X, l.panX).putFloat(KEY_PAN_Y, l.panY)
-        .putBoolean(KEY_SHADE_WHITE, l.shadeWhite).apply()
+    fun setEffects(ctx: Context, path: String?, l: WallpaperLook) {
+        val id = Orientation.idOf(path) ?: return
+        Orientation.prefs(ctx).edit().putString("e.$id", "${l.shade},${l.shadeWhite},${l.blur},${l.saturation},${l.upscale}").apply()
+    }
+
+    /** The global look with [path]'s own crop, rotation and flips (the old global ones until it has any). */
+    fun lookOf(ctx: Context, path: String?): WallpaperLook {
+        var base = look(ctx)
+        val id = Orientation.idOf(path) ?: return base
+        Orientation.prefs(ctx).getString("e.$id", null)?.split(',')?.takeIf { it.size == 5 }?.let { e ->
+            base = base.copy(shade = e[0].toIntOrNull() ?: 0, shadeWhite = e[1] == "true", blur = e[2].toIntOrNull() ?: 0,
+                saturation = e[3].toIntOrNull() ?: 100, upscale = e[4] == "true")
+        }
+        val g = Orientation.prefs(ctx).getString("g.$id", null)?.split(',') ?: return base
+        if (g.size != 6) return base
+        return base.copy(rotation = g[0].toIntOrNull() ?: 0, flipH = g[1] == "true", flipV = g[2] == "true",
+            zoom = g[3].toFloatOrNull() ?: 1f, panX = g[4].toFloatOrNull() ?: 0f, panY = g[5].toFloatOrNull() ?: 0f)
+    }
+
+    fun setGeometry(ctx: Context, path: String?, l: WallpaperLook) {
+        val id = Orientation.idOf(path) ?: return
+        Orientation.prefs(ctx).edit().putString("g.$id", "${l.rotation},${l.flipH},${l.flipV},${l.zoom},${l.panX},${l.panY}").apply()
+    }
 
     private const val KEY_COLORS = "colors_cache"
 

@@ -302,6 +302,10 @@ pub(super) fn refusals(root: &Value) -> Vec<Missing> {
         } else {
             // Scripts only run on what's drawn; one anywhere else may move what is.
             for (key, value) in fields {
+                // WE-ANDROID: a sound's volume script runs.
+                if set("sound") && key == "volume" && run(value) {
+                    continue;
+                }
                 if nested_script(value) {
                     note(Missing::Scripted(format!("objects[{at}].{key}")));
                 }
@@ -330,9 +334,9 @@ pub(super) fn refusals(root: &Value) -> Vec<Missing> {
         }) {
             note(Missing::Setting("layer configuration"));
         }
-        // Pictures mix with what's under them in 32 ways; text doesn't yet.
+        // WE-ANDROID: pictures and text mix with what's under them in 32 ways.
         if number(field("colorBlendMode")).is_some_and(|mode| {
-            mode != 0.0 && (lettered || mode.fract() != 0.0 || !(1.0..=32.0).contains(&mode))
+            mode != 0.0 && (mode.fract() != 0.0 || !(1.0..=32.0).contains(&mode))
         }) {
             note(Missing::Setting("colour blend modes"));
         }
@@ -350,7 +354,8 @@ pub(super) fn refusals(root: &Value) -> Vec<Missing> {
         }
         for (key, value) in fields {
             let scriptable =
-                super::SCRIPTABLE.contains(&key.as_str()) || (lettered && key == "text");
+                super::SCRIPTABLE.contains(&key.as_str())
+                || (lettered && matches!(key.as_str(), "text" | "font" | "backgroundcolor")); // WE-ANDROID: font and background too
             let animatable = super::ANIMATABLE.contains(&key.as_str());
             if key == "angles" && tilts(value) {
                 note(Missing::Rotation3d);
@@ -363,7 +368,22 @@ pub(super) fn refusals(root: &Value) -> Vec<Missing> {
                 continue;
             }
             let path = format!("objects[{at}].{key}");
-            if key == "effects" && known.contains(&"effects") {
+            if key == "animationlayers" && set("image") && !set("particle") {
+                // WE-ANDROID: an animation layer's rate, blend and visibility scripts run.
+                for (place, layer) in value.as_array().into_iter().flatten().enumerate() {
+                    for (name, held) in layer.as_object().into_iter().flatten() {
+                        if super::LAYER_KEYS.contains(&name.as_str()) && run(held) {
+                            continue;
+                        }
+                        let path = format!("{path}[{place}].{name}");
+                        if nested_script(held) {
+                            note(Missing::Scripted(path));
+                        } else {
+                            animated(held, &path, &mut note);
+                        }
+                    }
+                }
+            } else if key == "effects" && known.contains(&"effects") {
                 effect_scripts(value, &path, &mut note);
             } else if key == "instanceoverride" && known.contains(&"instanceoverride") {
                 for (name, value) in value.as_object().into_iter().flatten() {
@@ -421,7 +441,10 @@ fn words(fields: &serde_json::Map<String, Value>, note: &mut impl FnMut(Missing)
     if text(field("font")).is_none_or(str::is_empty) {
         note(Missing::Setting("text without a font"));
     }
-    if flag(field("opaquebackground")) == Some(true) {
+    // WE-ANDROID: only a plain black background is drawn.
+    if flag(field("opaquebackground")) == Some(true)
+        && crate::value::vector(field("backgroundcolor"), [0.0; 3]) != [0.0; 3]
+    {
         note(Missing::Setting("text on a background"));
     }
     if flag(field("blockalign")) == Some(true) {

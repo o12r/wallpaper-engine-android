@@ -34,9 +34,11 @@ data class WallpaperLook(
     /** Which part of the video shows, -1..1 per axis (0 = centered, 1 = right / bottom edge). */
     val panX: Float = 0f,
     val panY: Float = 0f,
+    /** Percent, 100 = as is. */
+    val brightness: Int = 100,
 ) {
     val hasGeometry get() = rotation != 0 || flipH || flipV || zoom != 1f || panX != 0f || panY != 0f
-    val isDefault get() = shade == 0 && blur == 0 && saturation == 100 && !upscale && !hasGeometry
+    val isDefault get() = shade == 0 && blur == 0 && saturation == 100 && brightness == 100 && !upscale && !hasGeometry
     val geometryKey get() = "$rotation,$flipH,$flipV,$zoom,$panX,$panY"
 
     /**
@@ -133,7 +135,7 @@ object VideoEffects {
         } else {
             out += FillEffect(look, width, height, bicubic = false)
         }
-        if (l.shade > 0 || l.saturation != 100) out += LookEffect(look)
+        if (l.shade > 0 || l.saturation != 100 || l.brightness != 100) out += LookEffect(look)
         return out
     }
 
@@ -248,6 +250,7 @@ object VideoEffects {
                 p.setFloatsUniform("uMat", IDENTITY)
                 p.setFloatsUniform("uOffset", ZERO)
                 p.setFloatUniform("uSaturation", l.saturation / 100f)
+                p.setFloatUniform("uGain", l.brightness / 100f)
                 p.setFloatUniform("uShade", l.shade / 100f)
                 p.setFloatUniform("uShadeTo", if (l.shadeWhite) 1f else 0f)
                 p.setFloatUniform("uShadeHeight", SHADE_HEIGHT)
@@ -258,6 +261,7 @@ object VideoEffects {
                 precision mediump float;
                 uniform sampler2D uTex;
                 uniform float uSaturation;
+                uniform float uGain;
                 uniform float uShade;
                 uniform float uShadeTo;
                 uniform float uShadeHeight;
@@ -265,7 +269,7 @@ object VideoEffects {
                 void main() {
                     vec4 c = texture2D(uTex, vTexCoord);
                     float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-                    vec3 rgb = clamp(mix(vec3(l), c.rgb, uSaturation), 0.0, 1.0);
+                    vec3 rgb = clamp(mix(vec3(l), c.rgb, uSaturation) * uGain, 0.0, 1.0);
                     // Texture y runs bottom to top, so the top of the screen is y = 1.
                     float t = clamp((1.0 - vTexCoord.y) / uShadeHeight, 0.0, 1.0);
                     float a = uShade * (1.0 - t * t * (3.0 - 2.0 * t));

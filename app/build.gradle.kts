@@ -15,8 +15,8 @@ android {
         applicationId = "com.weworkshop.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.7.22"
+        versionCode = 110
+        versionName = "1.7.75"
         // libwe_scene.so (Rust) is built by scripts/build-native.sh into src/main/jniLibs.
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
     }

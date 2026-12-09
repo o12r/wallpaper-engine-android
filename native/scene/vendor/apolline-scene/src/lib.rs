@@ -19,7 +19,7 @@ mod value;
 pub use project::{Blending, Layer, Prepared, Project, TextureInput};
 pub use render::Renderer;
 pub use scene::{Missing, Pose, Scene};
-pub use script::{Moment, Stage};
+pub use script::{Moment, Stage, Style};
 
 use std::fmt;
 

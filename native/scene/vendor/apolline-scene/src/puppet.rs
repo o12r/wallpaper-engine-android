@@ -170,8 +170,9 @@ impl Puppet {
 }
 
 fn skeleton(read: &mut Reader) -> Result<Vec<Bone>, Error> {
-    // Version 4 lays its bones out another way, not yet worked out.
-    if !(1..=3).contains(&read.version(b"MDLS")?) {
+    // WE-ANDROID: version 4 reads the same as 2 and 3 here (checked on two files: every bone
+    // parses and the skeleton ends where it says); each bone's notes are a JSON string.
+    if !(1..=4).contains(&read.version(b"MDLS")?) {
         return Err(refuse("a puppet skeleton version"));
     }
     // Where the skeleton ends: past its bones, older ones keep what the editor draws them with.

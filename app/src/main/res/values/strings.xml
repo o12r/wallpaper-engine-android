@@ -287,6 +287,10 @@ Each wallpaper must be in its own folder named by its Workshop ID, like the PCâ€
     <string name="set_scene_wallpaper">Set scene as live wallpaper (native)</string>
     <string name="scene_native_note">Rendered natively with OpenGL ES (shaders, effects, particles). It needs Wallpaper Engine\u2019s own assets folder; parallax follows the phone\u2019s tilt.</string>
     <string name="scene_assets_missing">Scene assets not found. Copy the \u201cassets\u201d folder of your Wallpaper Engine install (Steam, app 431960) to:\n%1$s</string>
+    <string name="font_missing">This wallpaper uses the font %1$s but doesn\'t include it, so a stand-in is drawn.</string>
+    <string name="font_pick">Choose font fileâ€¦</string>
+    <string name="font_picked">Font saved. Apply the wallpaper again to use it.</string>
+    <string name="font_pick_failed">Couldn\'t save that font file.</string>
     <string name="scene_unsupported">Not drawn yet: %1$s</string>
     <string name="scene_cannot_open">Cannot render this scene: %1$s</string>
     <string name="scene_native_unavailable">The native scene renderer is not available on this device (unsupported CPU).</string>
@@ -297,6 +301,7 @@ Each wallpaper must be in its own folder named by its Workshop ID, like the PCâ€
     <string name="scene_live_info">Renders the scene file in real time on the GPU: shaders, particles and parallax work, and it follows tilt and touch. Best looking, heaviest on battery.</string>
     <string name="scene_still_info">Renders one frame of the scene on the CPU and sets it as a plain image wallpaper. It does not animate and uses no power, so it is the safe choice on slow phones.</string>
     <string name="web_still_info">Takes a picture of the page and sets it as a plain image wallpaper. Pages that draw with WebGL or need longer to load may come out empty.</string>
+    <string name="web_convert_video">Convert to video wallpaper</string>
     <string name="web_mp4_info">Records about 10 seconds of the page into a video file next to the wallpaper, then sets that video as the live wallpaper. Playback is smooth and cheap, but the recording does not loop perfectly and the page stops responding to input.</string>
     <string name="video_live_info">Plays the video file as a live wallpaper, scaled to fill the screen. Smooth and light on battery; it loops and stays muted.</string>
     <string name="video_still_info">Takes the first frame of the video and sets it as a plain image wallpaper. Nothing animates, so it is the cheapest option.</string>
@@ -321,6 +326,9 @@ Each wallpaper must be in its own folder named by its Workshop ID, like the PCâ€
     <string name="frame_zoom">Zoom: %1$d%%</string>
     <string name="frame_own">Own settings for this wallpaper</string>
     <string name="frame_own_info">Off: the global settings from Settings apply.</string>
+    <string name="props_title">Wallpaper properties</string>
+    <string name="props_info">The options this wallpaper offers (colours, switches, choices). Changing one reloads the wallpaper.</string>
+    <string name="props_reset_all">Reset all to default</string>
     <string name="frame_layers">Hide layers (ticked = not drawn)</string>
     <string name="frame_reset">Reset</string>
     <string name="frame_enter_value">Value (%1$d to %2$d)</string>
@@ -331,4 +339,22 @@ Each wallpaper must be in its own folder named by its Workshop ID, like the PCâ€
     <string name="orient_180">Upside down 180Â°</string>
     <string name="orient_270">Landscape 270Â°</string>
     <string name="orient_auto">Follow phone</string>
+    <string name="scene_touch_info">Lets scripts see your finger as the cursor (hover and click effects). Swipes from the top or bottom edge stay with the system.</string>
+    <string name="web_touch_title">Touch input</string>
+    <string name="web_touch_info">Passes touches to the page as touch and mouse events while a finger is down. Swipes from the top or bottom edge stay with the system.</string>
+    <string name="consent_title">Audio-reactive wallpapers</string>
+    <string name="consent_msg">To react to the music that is playing, the app needs to capture the device audio. Android will ask you to confirm.</string>
+    <string name="consent_allow">Allow</string>
+    <string name="consent_later">Not now</string>
+    <string name="consent_never">Don\'t show again</string>
+    <string name="bright_title">Brightness</string>
+    <string name="bright_reset">Reset</string>
+    <string name="wallpaper_settings">Wallpaper settings</string>
+    <string name="adjust_title">Adjust</string>
+    <!-- WE-ANDROID: web wallpaper user properties -->
+    <string name="web_props_info">Options of this web wallpaper. Changes apply to the running wallpaper immediately.</string>
+    <string name="web_prop_choose_file">Choose fileâ€¦</string>
+    <string name="web_prop_choose_folder">Choose folderâ€¦</string>
+    <string name="web_prop_picked_folder">Selected folder</string>
+    <string name="web_prop_import_failed">Could not copy the selected item.</string>
 </resources>

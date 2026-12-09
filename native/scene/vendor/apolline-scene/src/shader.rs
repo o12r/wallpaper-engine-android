@@ -486,7 +486,47 @@ fn unreserved(source: String) -> Result<String, Error> {
             Err(_) => return Ok(source),
         }
     }
+    // WE-ANDROID: desktop GLSL lets a shader define its own `mod`, `min`, ...; GLSL ES refuses to redefine
+    // or overload a built-in, so a function the shader declares under such a name is renamed.
+    for word in BUILTINS {
+        if !declares(&renamed, word) {
+            continue;
+        }
+        match rename(&renamed, word, &format!("{word}_apolline")) {
+            Ok(done) => renamed = done,
+            Err(_) => return Ok(source),
+        }
+    }
     Ok(renamed)
+}
+
+const BUILTINS: &[&str] = &[
+    "mod", "min", "max", "clamp", "mix", "step", "smoothstep", "pow", "abs", "sign", "floor", "ceil",
+    "fract", "sqrt", "length", "distance", "dot", "cross", "normalize", "reflect", "refract", "sin",
+    "cos", "tan", "atan", "asin", "acos", "exp", "log", "exp2", "log2", "round", "trunc", "radians",
+    "degrees", "inversesqrt",
+];
+
+/// Whether the source defines a function called `name` (a type, then the name, then `(`).
+fn declares(source: &str, name: &str) -> bool {
+    const TYPES: &[&str] = &["float", "vec2", "vec3", "vec4", "int", "void", "bool", "mat2", "mat3", "mat4"];
+    let code: String = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words = code
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    let mut before = "";
+    for word in words {
+        if word == name && TYPES.contains(&before) {
+            // The name must open a parameter list, not a variable.
+            return code.contains(&format!("{before} {name}(")) || code.contains(&format!("{before} {name} ("));
+        }
+        before = word;
+    }
+    false
 }
 
 /// A stage's whole source: the dialect, its combos, its body and the host's own main.

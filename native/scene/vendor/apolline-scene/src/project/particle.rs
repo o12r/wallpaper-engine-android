@@ -120,6 +120,8 @@ impl Project {
                         | "cullmode"
                         | "depthtest"
                         | "depthwrite"
+                        // WE-ANDROID: alphawriting only affects depth/alpha writes; ignored.
+                        | "alphawriting"
                 )
             })
         }) {
@@ -137,15 +139,36 @@ impl Project {
         let values = object(pass.get("constantshadervalues"), 128, 128)?;
         // Overbright brightens the sprites; any other value changes what the shader does.
         let overbright = values.get("ui_editor_properties_overbright");
-        if combos
-            .values()
-            .any(|value| number(Some(value)).is_none_or(|value| value != 0.0))
-            || values.len() > usize::from(overbright.is_some())
+        let refract = combos
+            .get("REFRACT")
+            .is_some_and(|v| number(Some(v)).is_some_and(|v| v != 0.0));
+        // WE-ANDROID: REFRACT=1 (distorting the scene behind the sprite) is approximated
+        // by drawing the plain sprite with no distortion; refract_amount is ignored.
+        // CUTOUT=0 leaves the cutout_* constants unused, so they are ignored too.
+        // Any other combo, or CUTOUT enabled, still changes the shader and is refused.
+        let cutout_on = combos
+            .get("CUTOUT")
+            .is_some_and(|v| number(Some(v)).is_none_or(|v| v != 0.0));
+        if cutout_on
+            || combos.iter().any(|(key, value)| {
+                key != "REFRACT" && key != "CUTOUT" && number(Some(value)).is_none_or(|v| v != 0.0)
+            })
+            || values.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "ui_editor_properties_overbright"
+                        | "ui_editor_properties_refract_amount"
+                        | "ui_editor_properties_cutout_start"
+                        | "ui_editor_properties_cutout_end"
+                        | "ui_editor_properties_cutout_opacity"
+                )
+            })
         {
             return Err(Error::Format(
                 "particle shader options need another renderer".into(),
             ));
         }
+        let overbright = values.get("ui_editor_properties_overbright");
         let overbright = match overbright {
             None => 1.0,
             Some(value) => number(Some(value))
@@ -160,7 +183,9 @@ impl Project {
         };
         // Slots left empty after the first say nothing.
         let texture = match names(pass.get("textures"))?.as_slice() {
-            [Some(name), rest @ ..] if rest.iter().all(Option::is_none) => {
+            // WE-ANDROID: with REFRACT on, later slots hold the refraction normal map, which the
+            // approximation above never samples; only slot 0 (the sprite) is used.
+            [Some(name), rest @ ..] if refract || rest.iter().all(Option::is_none) => {
                 self.texture(name, resources, remaining, false)?
             }
             _ => {

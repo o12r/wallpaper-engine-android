@@ -28,6 +28,8 @@ const WIDE: &[&str] = &[
     "wqy-zenhei.ttc",
     "droidsansfallbackfull.ttf",
     "droidsansfallback.ttf",
+    "notosanscjk-regular.ttc",
+    "notoserifcjk-regular.ttc",
     "arial unicode.ttf",
     "hiragino sans gb.ttc",
 ];
@@ -74,6 +76,8 @@ fn look_alikes(name: &str) -> (&'static [&'static str], &'static str) {
                 "arial.ttf",
                 "liberationsans-regular.ttf",
                 "arimo-regular.ttf",
+                "roboto-regular.ttf",
+                "robotostatic-regular.ttf",
             ],
             SANS,
         ),
@@ -84,22 +88,28 @@ fn look_alikes(name: &str) -> (&'static [&'static str], &'static str) {
                 "liberationmono-regular.ttf",
                 "cousine-regular.ttf",
                 "dejavusansmono.ttf",
+                "droidsansmono.ttf",
             ],
             MONO,
         ),
-        "cambria" => (&["cambria.ttc", "cambria.ttf", "caladea-regular.ttf"], SANS),
+        "couriernew" | "courier" | "lucidaconsole" | "monospace" => (
+            &["cour.ttf", "liberationmono-regular.ttf", "droidsansmono.ttf", "cutivemono.ttf"],
+            MONO,
+        ),
+        "cambria" => (&["cambria.ttc", "cambria.ttf", "caladea-regular.ttf", "notoserif-regular.ttf"], SANS),
         "comicsans" => (&["comic.ttf", "comic sans ms.ttf"], SANS),
         "segoe" => (
-            &["segoeui.ttf", "segoe ui.ttf", "selawik-regular.ttf"],
+            &["segoeui.ttf", "segoe ui.ttf", "selawik-regular.ttf", "roboto-regular.ttf"],
             SANS,
         ),
-        "verdana" => (&["verdana.ttf", "dejavusans.ttf"], SANS),
+        "verdana" => (&["verdana.ttf", "dejavusans.ttf", "roboto-regular.ttf"], SANS),
         "timesnewroman" => (
             &[
                 "times.ttf",
                 "times new roman.ttf",
                 "liberationserif-regular.ttf",
                 "tinos-regular.ttf",
+                "notoserif-regular.ttf",
             ],
             SANS,
         ),
@@ -145,6 +155,9 @@ fn installed() -> &'static HashMap<String, PathBuf> {
             "/usr/local/share/fonts",
             "/Library/Fonts",
             "/System/Library/Fonts",
+            // WE-ANDROID: the phone's own fonts.
+            "/system/fonts",
+            "/product/fonts",
         ]
         .map(PathBuf::from)
         .into();

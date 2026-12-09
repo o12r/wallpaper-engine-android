@@ -80,11 +80,13 @@ class SceneWallpaperService : WallpaperService() {
             private var h = 1
             private var last = 0L
             private var start = 0L
+            private var loadedProps: String? = null
             private var loadedFrom: String? = null
             private var frames = 0
             private var names: List<String> = emptyList()
             private val rotated = RotatedTarget()
             private var lastRot = 0
+            private var lastGain = 100
 
             /** Phones often drop app logs, so the last renderer state is also kept in a file for diagnosis. */
             private fun status(msg: String) {
@@ -111,16 +113,19 @@ class SceneWallpaperService : WallpaperService() {
             override fun onDrawFrame(gl: GL10?) {
                 val ctx = this@SceneWallpaperService
                 val path = prefs.getString(SceneWallpaper.KEY_PROJECT, null)
-                if (path != loadedFrom) {
+                val props = path?.let { SceneWallpaper.props(ctx, it) }
+                if (path != loadedFrom || props != loadedProps) {
                     dropScene()
                     loadedFrom = path
+                    loadedProps = props
                     colors = null
                     needColors = true
                     if (path != null) {
                         scene = try {
-                            NativeScene.create(path, SceneWallpaper.assetsDir(ctx).takeIf { it.isDirectory }?.absolutePath)
+                            NativeScene.create(path, SceneWallpaper.assetsDir(ctx).takeIf { it.isDirectory }?.absolutePath, props)
                                 .also {
                                     status("loaded $path")
+                                    runCatching { NativeScene.check(path, SceneWallpaper.assetsDir(ctx).takeIf { it.isDirectory }?.absolutePath) }.getOrNull()?.forEach { status("unsupported: $it") }
                                     names = NativeScene.layerNames(path, SceneWallpaper.assetsDir(ctx).takeIf { it.isDirectory }?.absolutePath)
                                     viewDirty = true
                                     videos = VideoTextures.attach(ctx, it, ::status)
@@ -157,14 +162,22 @@ class SceneWallpaperService : WallpaperService() {
                 // Rendered on a canvas turned by the wallpaper's orientation, then turned back onto the screen.
                 val rot = Orientation.effective(ctx, Orientation.get(ctx, Orientation.idOf(loadedFrom)), w, h)
                 if (rot != lastRot) { lastRot = rot; needColors = true }
+                val gainNow = Orientation.brightness(ctx, Orientation.idOf(loadedFrom))
+                if (gainNow != lastGain) { lastGain = gainNow; needColors = true }
                 val t = (now - start) / 1000f
                 val drawT0 = SystemClock.elapsedRealtime()
-                val animated = if (rot == 0) s.draw(w, h, t, dt, px, py) else {
+                val gain = Orientation.brightness(ctx, Orientation.idOf(loadedFrom)) / 100f
+                if (rot == 0 && gain == 1f) s.setCursor(curX, curY, curDown)
+                val animated = if (rot == 0 && gain == 1f) s.draw(w, h, t, dt, px, py) else {
                     val turned = rot == 90 || rot == 270
                     // The pointer moves with the screen, so it is turned into the canvas's own axes.
-                    val (cx, cy) = when (rot) { 90 -> -py to px; 180 -> -px to -py; else -> py to -px }
+                    // WE-ANDROID: the finger is turned the same way (x right, y down -> centred, y up).
+                    val fu = curX * 2f - 1f; val fv = 1f - curY * 2f
+                    val (gu, gv) = when (rot) { 0 -> fu to fv; 90 -> -fv to fu; 180 -> -fu to -fv; else -> fv to -fu }
+                    s.setCursor((gu + 1f) / 2f, (1f - gv) / 2f, curDown)
+                    val (cx, cy) = when (rot) { 0 -> px to py; 90 -> -py to px; 180 -> -px to -py; else -> py to -px }
                     rotated.bind(if (turned) h else w, if (turned) w else h)
-                    s.draw(if (turned) h else w, if (turned) w else h, t, dt, cx, cy).also { rotated.blit(rot, w, h) }
+                    s.draw(if (turned) h else w, if (turned) w else h, t, dt, cx, cy).also { rotated.blit(rot, w, h, gain) }
                 }
                 val drawMs = SystemClock.elapsedRealtime() - drawT0
                 if (drawMs > 100) status("slow draw ${drawMs}ms frame=$frames")
@@ -287,6 +300,11 @@ class SceneWallpaperService : WallpaperService() {
             view?.requestRender()
         }
 
+        override fun onCommand(action: String?, x: Int, y: Int, z: Int, extras: android.os.Bundle?, resultRequested: Boolean): android.os.Bundle? {
+            Log.i(TAG, "[command] $action x=$x y=$y z=$z")
+            return super.onCommand(action, x, y, z, extras, resultRequested)
+        }
+
         override fun onOffsetsChanged(xOff: Float, yOff: Float, xStep: Float, yStep: Float, xPix: Int, yPix: Int) {
             swipeX = (xOff - 0.5f) * 2f
             combine()
@@ -294,6 +312,7 @@ class SceneWallpaperService : WallpaperService() {
         }
 
         override fun onTouchEvent(e: MotionEvent) {
+            trackCursor(e)
             if (sensors?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null && tiltOn) return
             val w = surfaceHolder.surfaceFrame.width().coerceAtLeast(1)
             val h = surfaceHolder.surfaceFrame.height().coerceAtLeast(1)
@@ -301,6 +320,35 @@ class SceneWallpaperService : WallpaperService() {
             touchY = 1f - e.y / h * 2f
             combine()
             view?.requestRender()
+        }
+
+        // WE-ANDROID: the touch handed to scripts as the cursor. A gesture that starts in the top or bottom
+        // edge belongs to the system (home / recents swipes), so it is ignored until the finger lifts.
+        @Volatile private var curX = 0.5f
+        @Volatile private var curY = 0.5f
+        @Volatile private var curDown = false
+        private var edgeGesture = false
+
+        private fun trackCursor(e: MotionEvent) {
+            // WE-ANDROID: per-wallpaper switch in its details; off = scripts never see the finger as a cursor.
+            if (!com.weworkshop.app.wallpaper.WebWallpaper.touchEnabled(this@SceneWallpaperService, com.weworkshop.app.wallpaper.Orientation.idOf(SceneWallpaper.prefs(this@SceneWallpaperService).getString(SceneWallpaper.KEY_PROJECT, null)))) {
+                curDown = false; edgeGesture = false; return
+            }
+            val w = surfaceHolder.surfaceFrame.width().coerceAtLeast(1)
+            val h = surfaceHolder.surfaceFrame.height().coerceAtLeast(1)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    edgeGesture = e.y < h * 0.08f || e.y > h * 0.92f
+                    if (!edgeGesture) { curX = e.x / w; curY = e.y / h; curDown = true }
+                }
+                MotionEvent.ACTION_MOVE -> if (!edgeGesture) { curX = e.x / w; curY = e.y / h }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!edgeGesture) { curX = e.x / w; curY = e.y / h }
+                    curDown = false
+                    edgeGesture = false
+                }
+            }
+            if (!edgeGesture) view?.requestRender()
         }
 
         private fun combine() {

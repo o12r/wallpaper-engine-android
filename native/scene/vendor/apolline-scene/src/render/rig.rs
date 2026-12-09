@@ -37,6 +37,8 @@ pub(super) struct Rig {
     triangles: glow::Buffer,
     /// When the corners were last worked out.
     posed: Cell<Option<f32>>,
+    /// WE-ANDROID: scripts drive its animation layers, so it may start moving later.
+    live: bool,
 }
 
 impl Rig {
@@ -100,6 +102,7 @@ impl Rig {
                 pictures,
                 triangles,
                 posed: Cell::new(None),
+                live: false,
             })
         }
     }
@@ -111,7 +114,16 @@ impl Rig {
 
     /// Whether its bones move as time goes on.
     pub fn moves(&self) -> bool {
-        !self.playing.is_empty() && !self.puppet.animations.is_empty()
+        (self.live || !self.playing.is_empty()) && !self.puppet.animations.is_empty()
+    }
+
+    /// WE-ANDROID: plays these animations from now on, as scripts have their layers.
+    pub fn play(&mut self, playing: &[Posed]) {
+        self.live = true;
+        if self.playing != playing {
+            self.playing = playing.to_vec();
+            self.posed.set(None);
+        }
     }
 
     /// Puts the corners where the bones have them `seconds` in, and draws the mesh with the

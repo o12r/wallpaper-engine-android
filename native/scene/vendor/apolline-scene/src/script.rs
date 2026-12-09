@@ -31,6 +31,15 @@ const STACK: usize = 1024 * 1024;
 const LOADING_MS: u64 = 2000;
 const FRAME_MS: u64 = 50;
 
+/// WE-ANDROID: how a script restyles a text layer's words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Style {
+    /// A font, by the name a scene gives it.
+    Font(String),
+    /// A background colour.
+    Ground([f32; 3]),
+}
+
 pub struct Stage {
     // The context holds the runtime; it goes first so it is dropped first.
     context: Context,
@@ -48,11 +57,16 @@ pub struct Stage {
     /// Whether the scene has text layers, and which of them have new words.
     lettered: bool,
     written: Vec<(usize, String)>,
+    /// WE-ANDROID: the text layers' fonts and background colours the scripts changed, each
+    /// once with its latest.
+    styled: Vec<(usize, Style)>,
     /// Whether each of the scene's effects is shown, as `Scene::effects` numbers them, and
     /// the values scripts and timelines give effects' shaders, as `Scene::driven` lists them.
     shown: Vec<bool>,
     values: Vec<[f32; 4]>,
     valued: bool,
+    /// WE-ANDROID: where the host's touch is, as a share of the screen, and whether it is down.
+    cursor: (f64, f64, bool),
 }
 
 /// What a frame of the scene's scripts sees.
@@ -119,6 +133,7 @@ impl Stage {
                 .iter()
                 .any(|object| matches!(object, SceneObject::Text(_))),
             written: Vec::new(),
+            styled: Vec::new(),
             shown: scene
                 .effects()
                 .iter()
@@ -126,6 +141,7 @@ impl Stage {
                 .collect(),
             values: Vec::new(),
             valued: !scene.driven.is_empty(),
+            cursor: (0.5, 0.5, false),
         };
         stage.allow(LOADING_MS);
         // Cut short while loading, QuickJS says nothing useful about why.
@@ -168,6 +184,11 @@ impl Stage {
 
     /// Runs a frame of every script and returns where each of the scene's objects is now.
     /// Scripts that throw stop running; the rest go on.
+    /// WE-ANDROID: the touch position (0..1 across the screen, y down) and whether it is down.
+    pub fn set_cursor(&mut self, x: f64, y: f64, down: bool) {
+        self.cursor = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), down);
+    }
+
     pub fn tick(&mut self, moment: Moment) -> &[Pose] {
         if !self.stopped {
             // Failures were reported when the scene was loaded; later ones only stop that script.
@@ -187,6 +208,12 @@ impl Stage {
     /// its latest words.
     pub fn written(&mut self) -> Vec<(usize, String)> {
         std::mem::take(&mut self.written)
+    }
+
+    /// WE-ANDROID: text layers whose font or background colour the scripts changed since this
+    /// was last asked, each once with its latest.
+    pub fn styled(&mut self) -> Vec<(usize, Style)> {
+        std::mem::take(&mut self.styled)
     }
 
     fn overdue(&self) -> bool {
@@ -226,6 +253,22 @@ impl Stage {
                 _ => None,
             })
             .collect();
+        let faces: Vec<Option<&str>> = scene
+            .objects
+            .iter()
+            .map(|object| match object {
+                SceneObject::Text(text) => Some(text.font.as_str()),
+                _ => None,
+            })
+            .collect();
+        let grounds: Vec<Option<[f32; 3]>> = scene
+            .objects
+            .iter()
+            .map(|object| match object {
+                SceneObject::Text(text) if text.opaque => Some(text.background),
+                _ => None,
+            })
+            .collect();
         let effects = scene.effects();
         let slots: std::collections::HashMap<(usize, usize), usize> = effects
             .iter()
@@ -254,7 +297,11 @@ impl Stage {
             Target::Shown(place) | Target::Value { effect: place, .. } => {
                 slots.get(&(object, *place)).map_or(-1, |&slot| slot as i64)
             }
-            Target::Object(_) | Target::Override(_) | Target::Scene(_) => -1,
+            Target::Object(_)
+            | Target::Override(_)
+            | Target::Scene(_)
+            | Target::Animation { .. }
+            | Target::Volume => -1,
         };
         let scripted: Vec<serde_json::Value> = scene
             .driven
@@ -282,6 +329,8 @@ impl Stage {
             "objects": objects,
             "initial": initial,
             "words": words,
+            "faces": faces,
+            "grounds": grounds,
             "layered": layered,
             "scripted": scripted,
             "timelines": timelines,
@@ -310,7 +359,11 @@ impl Stage {
                 let (property, shown) = match &script.target {
                     Target::Object(property) => (*property, -1),
                     Target::Shown(_) => ("", effect),
-                    Target::Value { .. } | Target::Override(_) | Target::Scene(_) => ("", -1),
+                    Target::Value { .. }
+                    | Target::Override(_)
+                    | Target::Scene(_)
+                    | Target::Animation { .. }
+                    | Target::Volume => ("", -1),
                 };
                 let valued = value_slot(script.object, &script.target);
                 // An effect's scripts see the effect as `thisObject`, the scene's settings' none,
@@ -376,11 +429,14 @@ impl Stage {
         // The frame that reports is the first, where every script's `init` runs too.
         self.allow(if report { LOADING_MS } else { FRAME_MS });
         let names = &self.names;
-        let (values, effected, written, failures, stopped) = self.context.with(|ctx| {
+        let (values, effected, written, styles, failures, stopped) = self.context.with(|ctx| {
             let fail = |error| Error::Format(format!("SceneScript: {}", caught(&ctx, error)));
             let world = world(&ctx).map_err(fail)?;
             let tick: Function = world.get("tick").map_err(fail)?;
             let mut stopped = false;
+            if let Ok(cursor) = world.get::<_, Function>("cursor") {
+                let _ = cursor.call::<_, ()>((self.cursor.0, self.cursor.1, self.cursor.2));
+            }
             let values: Option<Vec<f64>> = match tick.call((
                 moment.time,
                 moment.delta,
@@ -417,6 +473,13 @@ impl Stage {
                     .and_then(|written| written.call::<_, Vec<Vec<String>>>(()))
                     .unwrap_or_default();
             }
+            let mut styles = Vec::new();
+            if self.lettered && values.is_some() {
+                styles = world
+                    .get::<_, Function>("styled")
+                    .and_then(|styled| styled.call::<_, Vec<Vec<String>>>(()))
+                    .unwrap_or_default();
+            }
             let mut failures = Vec::new();
             if report {
                 self.allow(FRAME_MS);
@@ -437,7 +500,7 @@ impl Stage {
                     })
                     .collect();
             }
-            Ok::<_, Error>((values, effected, written, failures, stopped))
+            Ok::<_, Error>((values, effected, written, styles, failures, stopped))
         })?;
         self.stopped |= stopped;
         if let Some(effected) = effected {
@@ -469,6 +532,39 @@ impl Stage {
             }
         }
         self.written = latest.into_iter().collect();
+        // WE-ANDROID: likewise the fonts and background colours, the last word for each.
+        let mut styled: std::collections::BTreeMap<(usize, bool), Style> =
+            std::mem::take(&mut self.styled)
+                .into_iter()
+                .map(|(object, style)| ((object, matches!(style, Style::Font(_))), style))
+                .collect();
+        for changed in styles.iter() {
+            let [kind, object, value] = changed.as_slice() else {
+                continue;
+            };
+            let Ok(object) = object.parse::<usize>() else {
+                continue;
+            };
+            if object >= objects {
+                continue;
+            }
+            if kind == "font" {
+                let name: String = value.chars().take(256).collect();
+                styled.insert((object, true), Style::Font(name));
+            } else if let [r, g, b] = value
+                .split_whitespace()
+                .filter_map(|part| part.parse::<f32>().ok())
+                .map(|part| if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 })
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                styled.insert((object, false), Style::Ground([*r, *g, *b]));
+            }
+        }
+        self.styled = styled
+            .into_iter()
+            .map(|((object, _), style)| (object, style))
+            .collect();
         if let Some(values) = values {
             let (objects, listening) = values.split_at(values.len().saturating_sub(1));
             self.audio |= listening.first().is_some_and(|&on| on != 0.0);
@@ -500,7 +596,7 @@ fn first_value(
 ) -> serde_json::Value {
     use serde_json::Value as Json;
     // The bloom's strength, the one scene setting scripts drive, as the scene starts it.
-    if let Knob::Scene(_) = driven.knob {
+    if let Knob::Scene("bloomstrength") = driven.knob {
         let strength = scene.bloom.map_or(2.0, |bloom| bloom.strength);
         return serde_json::json!([1, strength, 0, 0, 0]);
     }
@@ -515,7 +611,28 @@ fn first_value(
                 .get("constantshadervalues")?
                 .get(name)
         }),
-        Knob::Scene(_) => None,
+        // WE-ANDROID: the rest of the scene's settings, animation layers and sounds' volumes.
+        Knob::Scene(key) => scene.general.get(*key),
+        Knob::Animation { layer, key } => {
+            let held = scene
+                .animation_layers
+                .get(object)
+                .and_then(|layers| layers.get(*layer));
+            let number = held.and_then(|(posed, shown)| match *key {
+                "rate" => Some(serde_json::json!(posed.rate)),
+                "blend" => Some(serde_json::json!(posed.blend)),
+                _ => Some(serde_json::json!(*shown)),
+            });
+            return match number {
+                Some(Json::Bool(on)) => serde_json::json!([0, u8::from(on), 0, 0, 0]),
+                Some(value) => serde_json::json!([1, value, 0, 0, 0]),
+                None => serde_json::json!([1, 0, 0, 0, 0]),
+            };
+        }
+        Knob::Volume => {
+            let volume = scene.volumes.get(object).copied().flatten().unwrap_or(1.0);
+            return serde_json::json!([1, volume, 0, 0, 0]);
+        }
         Knob::Override(key) => match scene.objects.get(object) {
             Some(SceneObject::Particles(particles)) => particles.overrides.get(*key),
             _ => None,

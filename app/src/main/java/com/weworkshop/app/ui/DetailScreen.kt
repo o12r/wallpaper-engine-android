@@ -30,6 +30,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -138,6 +140,17 @@ fun DetailScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
                 },
                 actions = {
+                    // Downloaded: open the files with another app. Otherwise: share the Workshop link.
+                    val downloaded = entry?.status is DownloadStatus.Done
+                    IconButton(onClick = {
+                        if (downloaded) ExternalOpen.open(ctx, id)
+                        else {
+                            val link = "https://steamcommunity.com/sharedfiles/filedetails/?id=$id"
+                            val text = listOfNotNull(item?.title ?: entry?.title, link).joinToString("\n")
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                            ctx.startActivity(Intent.createChooser(send, null))
+                        }
+                    }) { Icon(Icons.Filled.Share, stringResource(if (downloaded) R.string.open_with else R.string.share)) }
                     IconButton(onClick = {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://steamcommunity.com/sharedfiles/filedetails/?id=$id")))
                     }) { Icon(Icons.Filled.OpenInBrowser, stringResource(R.string.open_in_browser)) }
@@ -492,7 +505,7 @@ private fun DownloadPanel(
                                 }
                             }
                             RenderOption(
-                                label = stringResource(if (webBusy) R.string.web_capture_working else R.string.scene_convert),
+                                label = stringResource(if (webBusy) R.string.web_capture_working else R.string.web_convert_video),
                                 info = stringResource(R.string.web_mp4_info),
                                 enabled = !webBusy,
                             ) {
@@ -544,11 +557,22 @@ private fun DownloadPanel(
                             Text(stringResource(R.string.set_static_wallpaper))
                         }
                     }
-                    if (sceneDir != null || video != null || webFile != null) OrientationControl(ctx, item.id.toString())
-                    if (sceneDir != null) {
-                        SceneNativeNotes(ctx, sceneDir)
-                        Text(stringResource(R.string.frame_title), style = MaterialTheme.typography.titleSmall)
-                        SceneFrameControls(ctx, sceneDir)
+                    if (sceneDir != null || video != null || webFile != null) {
+                        // WE-ANDROID: every per-wallpaper adjustment lives here, whatever the wallpaper type.
+                        AdjustPanel {
+                            if (webFile != null) WebTouchControl(ctx, item.id.toString())
+                            if (sceneDir != null) WebTouchControl(ctx, item.id.toString(), R.string.scene_touch_info)
+                            BrightnessControl(ctx, item.id.toString())
+                            OrientationControl(ctx, item.id.toString())
+                            if (webFile != null) WebProperties(ctx, item.id.toString(), webFile.first, webFile.second) // WE-ANDROID
+                            if (video != null && sceneDir == null) { VideoLookControl(ctx, video); VideoTransformControl(ctx, video) }
+                            if (sceneDir != null) {
+                                SceneNativeNotes(ctx, sceneDir)
+                                Text(stringResource(R.string.frame_title), style = MaterialTheme.typography.titleSmall)
+                                SceneFrameControls(ctx, sceneDir)
+                                SceneProperties(ctx, sceneDir)
+                            }
+                        }
                     }
                     if (SceneConverter.canConvert(item.id)) {
                         SceneConvertRow(item.id, conv, converted = video?.name == SceneConverter.OUTPUT_NAME)

@@ -274,6 +274,8 @@ pub extern "system" fn Java_com_weworkshop_app_scene_NativeScene_nativeCheck(
         let mut lines: Vec<String> = scene.missing().iter().map(ToString::to_string).collect();
         let (_, skipped) = p.layers(&scene);
         lines.extend(skipped.into_iter().map(|s| format!("layer: {s}")));
+        // WE-ANDROID: fonts the project lacks, for the app's font picker.
+        lines.extend(p.missing_fonts(&scene).into_iter().map(|f| format!("font: {f}")));
         lines.join("\n")
     }))
     .unwrap_or_else(|_| "ERROR: native panic".into());
@@ -330,12 +332,22 @@ pub extern "system" fn Java_com_weworkshop_app_scene_NativeScene_nativeLayerName
         let Ok(scene) = p.scene() else {
             return String::new();
         };
-        let mut seen = std::collections::BTreeSet::new();
+        // Same-named objects are listed as `name`, `name #2`, ... (matches `hide_named`).
+        let mut counts = std::collections::HashMap::<String, usize>::new();
         scene
             .object_names()
             .iter()
-            .cloned()
-            .filter(|n| !n.trim().is_empty() && seen.insert(n.clone()))
+            .filter_map(|n| {
+                let count = counts.entry(n.clone()).or_insert(0);
+                *count += 1;
+                if n.trim().is_empty() {
+                    None
+                } else if *count == 1 {
+                    Some(n.clone())
+                } else {
+                    Some(format!("{n} #{count}"))
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }))
@@ -343,4 +355,75 @@ pub extern "system" fn Java_com_weworkshop_app_scene_NativeScene_nativeLayerName
     env.new_string(out)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+/// WE-ANDROID: the wallpaper's user properties as JSON, so the host can offer them for editing.
+/// `[{key,label,kind,def,min,max,frac,choices:[{label,value}]}]`; kinds the engine can't use are left out.
+#[no_mangle]
+pub extern "system" fn Java_com_weworkshop_app_scene_NativeScene_nativeProperties(
+    mut env: JNIEnv,
+    _: JClass,
+    project: JString,
+    assets: JString,
+) -> jstring {
+    use apolline_scene::properties::Kind;
+    let project = jstr(&mut env, &project).unwrap_or_default();
+    let assets = jstr(&mut env, &assets);
+    let out = catch_unwind(AssertUnwindSafe(|| -> String {
+        let Ok(p) = Project::open(Path::new(&project), assets.as_deref().map(Path::new)) else {
+            return "[]".into();
+        };
+        let list: Vec<serde_json::Value> = p
+            .properties()
+            .properties
+            .iter()
+            .filter(|x| !matches!(x.kind, Kind::Unsupported(_)))
+            .map(|x| {
+                let mut o = serde_json::json!({ "key": x.key, "label": x.label, "def": x.default });
+                let m = o.as_object_mut().unwrap();
+                match &x.kind {
+                    Kind::Bool => { m.insert("kind".into(), "bool".into()); }
+                    Kind::Slider { min, max, fractional } => {
+                        m.insert("kind".into(), "slider".into());
+                        m.insert("min".into(), (*min).into());
+                        m.insert("max".into(), (*max).into());
+                        m.insert("frac".into(), (*fractional).into());
+                    }
+                    Kind::Color => { m.insert("kind".into(), "color".into()); }
+                    Kind::Text => { m.insert("kind".into(), "text".into()); }
+                    Kind::Combo(c) => {
+                        m.insert("kind".into(), "combo".into());
+                        m.insert(
+                            "choices".into(),
+                            c.iter().map(|c| serde_json::json!({ "label": c.label, "value": c.value })).collect(),
+                        );
+                    }
+                    Kind::Unsupported(_) => {}
+                }
+                o
+            })
+            .collect();
+        serde_json::Value::Array(list).to_string()
+    }))
+    .unwrap_or_else(|_| "[]".into());
+    env.new_string(out)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// WE-ANDROID: the touch, 0..1 across the screen with y down, and whether a finger is down.
+#[no_mangle]
+pub extern "system" fn Java_com_weworkshop_app_scene_NativeScene_nativeSetCursor(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+    down: jboolean,
+) {
+    if handle == 0 {
+        return;
+    }
+    let h = unsafe { &mut *(handle as *mut Handle) };
+    h.renderer.set_cursor(x, y, down != 0);
 }

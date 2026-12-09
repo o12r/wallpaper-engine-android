@@ -101,26 +101,15 @@ private fun SettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     var choices by remember { mutableStateOf<List<VideoChoice>?>(null) }
     var selected by remember { mutableStateOf(WallpaperPrefs.resolveVideo(ctx)?.absolutePath) }
-    var muted by remember { mutableStateOf(WallpaperPrefs.muted(ctx)) }
-    var statusText by remember { mutableStateOf(WallpaperPrefs.statusText(ctx)) }
     // What Auto decided for the selected video: true = dark text, false = light, null = unknown.
     var autoColors by remember { mutableStateOf<VideoWallpaperService.Companion.VideoColors?>(null) }
-    var look by remember { mutableStateOf(WallpaperPrefs.look(ctx)) }
+    var look by remember { mutableStateOf(WallpaperPrefs.lookOf(ctx, selected)) }
     val autoDark = autoColors?.darkText(look)
     val aspect = remember { screenAspect(ctx) }
     var frame by remember { mutableStateOf<Bitmap?>(null) }
-    var editingCrop by remember { mutableStateOf(false) }
     LaunchedEffect(selected) {
         val f = selected?.let(::File) ?: return@LaunchedEffect
         frame = withContext(Dispatchers.IO) { loadPreviewFrame(f) }
-    }
-    if (editingCrop) {
-        CropEditorScreen(
-            frame, look, aspect,
-            onDone = { look = it; WallpaperPrefs.setLook(ctx, it); editingCrop = false },
-            onCancel = { editingCrop = false },
-        )
-        return
     }
     var analyzing by remember { mutableStateOf(false) }
 
@@ -166,75 +155,6 @@ private fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
-                Card {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { muted = !muted; WallpaperPrefs.setMuted(ctx, muted) }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.wp_muted), Modifier.weight(1f))
-                        Switch(checked = muted, onCheckedChange = { muted = it; WallpaperPrefs.setMuted(ctx, it) })
-                    }
-                }
-            }
-            item {
-                Card {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(stringResource(R.string.wp_status_text))
-                        Spacer(Modifier.size(8.dp))
-                        val options = listOf(
-                            WallpaperPrefs.TEXT_AUTO to R.string.wp_status_auto,
-                            WallpaperPrefs.TEXT_DARK to R.string.wp_status_dark,
-                            WallpaperPrefs.TEXT_LIGHT to R.string.wp_status_light,
-                        )
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            options.forEachIndexed { i, (value, label) ->
-                                SegmentedButton(
-                                    selected = statusText == value,
-                                    onClick = { statusText = value; WallpaperPrefs.setStatusText(ctx, value) },
-                                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                                ) { Text(stringResource(label)) }
-                            }
-                        }
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            when {
-                                analyzing -> stringResource(R.string.wp_status_analyzing)
-                                autoDark == true -> stringResource(R.string.wp_status_auto_dark)
-                                autoDark == false -> stringResource(R.string.wp_status_auto_light)
-                                else -> stringResource(R.string.wp_status_auto_failed)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Spacer(Modifier.size(4.dp))
-                        Text(
-                            stringResource(R.string.wp_status_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        // Launchers like ZTE MiFavor ignore the hint; a separate root/LSPosed module fixes that.
-                        val uriHandler = LocalUriHandler.current
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            stringResource(R.string.wp_status_module),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            textDecoration = TextDecoration.Underline,
-                            modifier = Modifier.clickable { uriHandler.openUri(STATUS_BAR_FIX_URL) },
-                        )
-                    }
-                }
-            }
-            item {
-                LookCard(look) { look = it; WallpaperPrefs.setLook(ctx, it) }
-            }
-            item {
-                TransformCard(frame, look, aspect, onEdit = { editingCrop = true }) {
-                    look = look.copy(rotation = 0, flipH = false, flipV = false, zoom = 1f, panX = 0f, panY = 0f)
-                    WallpaperPrefs.setLook(ctx, look)
-                }
-            }
-            item {
                 Text(
                     stringResource(R.string.wp_choose_header),
                     style = MaterialTheme.typography.labelLarge,
@@ -252,6 +172,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().clickable {
                         WallpaperPrefs.select(ctx, c.file)
                         selected = c.file.absolutePath
+                        look = WallpaperPrefs.lookOf(ctx, c.file.absolutePath)
                     },
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -356,7 +277,7 @@ private fun LookSlider(label: Int, value: Int, range: IntRange, onValue: (Int) -
 
 /** What the screen shows (crop, rotation, flips), with a button to open the crop editor. */
 @Composable
-private fun TransformCard(frame: Bitmap?, look: WallpaperLook, aspect: Float, onEdit: () -> Unit, onReset: () -> Unit) {
+internal fun TransformCard(frame: Bitmap?, look: WallpaperLook, aspect: Float, onEdit: () -> Unit, onReset: () -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClick = onEdit)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             CropThumbnail(frame, look, aspect, Modifier.size(width = 72.dp, height = 144.dp))

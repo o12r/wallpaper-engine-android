@@ -195,16 +195,20 @@ impl Swarm {
         angle: f32,
         camera: ([f32; 2], f32),
         pointer: [f32; 2],
+        finger: ([f32; 2], bool),
         spectrum: &[[f32; 64]; 2],
     ) -> i32 {
         let mut simulation = self.simulation.borrow_mut();
+        // WE-ANDROID: a system that trails the pointer follows the finger, not the parallax.
+        let pointer = if simulation.trails() { finger.0 } else { pointer };
+        simulation.touch(finger.1);
         if simulation.listens() {
             simulation.hear(spectrum);
         }
         let [ax, ay] = self.tilt.get();
         let turn = rotation([ax, ay, angle]);
         let (sin, cos) = angle.sin_cos();
-        if simulation.points() {
+        if simulation.points() || simulation.trails() {
             let [x, y] = [pointer[0] - origin[0], pointer[1] - origin[1]];
             let across = |value: f32, scale: f32| {
                 if scale.abs() > 1e-6 {

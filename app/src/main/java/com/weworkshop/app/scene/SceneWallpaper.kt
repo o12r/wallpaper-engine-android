@@ -28,18 +28,19 @@ object SceneWallpaper {
 
     private fun key(project: String, field: String) = "p.${File(project).name}.$field"
 
-    fun hasOverride(ctx: Context, project: String) = prefs(ctx).getBoolean(key(project, "own"), false)
+    // WE-ANDROID: every wallpaper has its own framing; the old global values are only the starting point of one that has none yet.
+    fun hasOverride(ctx: Context, project: String) = true
     fun manualHidden(ctx: Context, project: String): Set<String> =
         prefs(ctx).getStringSet(key(project, "hidden"), emptySet()) ?: emptySet()
 
     /** Global values, or the wallpaper's own when it overrides them. */
     fun framing(ctx: Context, project: String, own: Boolean = hasOverride(ctx, project)): Framing {
         val p = prefs(ctx)
-        fun k(field: String) = if (own) key(project, field) else "g.$field"
+        fun k(field: String) = key(project, field)
         return Framing(
-            clamp = p.getBoolean(k("clamp"), true),
-            dx = p.getInt(k("dx"), 0).coerceIn(-100, 100),
-            zoom = p.getInt(k("zoom"), 100).coerceIn(50, 200),
+            clamp = p.getBoolean(k("clamp"), p.getBoolean("g.clamp", true)),
+            dx = p.getInt(k("dx"), p.getInt("g.dx", 0)).coerceIn(-100, 100),
+            zoom = p.getInt(k("zoom"), p.getInt("g.zoom", 100)).coerceIn(50, 200),
             hidden = manualHidden(ctx, project),
         )
     }
@@ -57,10 +58,18 @@ object SceneWallpaper {
 
     /** Writes one framing value to the global slot or, when [project] overrides, to the wallpaper's own. */
     fun put(ctx: Context, project: String?, field: String, value: Any) {
-        val name = if (project != null && hasOverride(ctx, project)) key(project, field) else "g.$field"
+        val name = if (project != null) key(project, field) else "g.$field"
         val e = prefs(ctx).edit()
         when (value) { is Boolean -> e.putBoolean(name, value); is Int -> e.putInt(name, value) }
         e.apply()
+    }
+
+    /** The user's edited properties of one wallpaper, a JSON object of key -> value; null when nothing was edited. */
+    fun props(ctx: Context, project: String): String? =
+        prefs(ctx).getString(key(project, "props"), null)?.takeIf { it.length > 2 }
+
+    fun setProps(ctx: Context, project: String, json: String?) {
+        prefs(ctx).edit().apply { if (json.isNullOrBlank() || json == "{}") remove(key(project, "props")) else putString(key(project, "props"), json) }.apply()
     }
 
     fun setHidden(ctx: Context, project: String, names: Set<String>) {

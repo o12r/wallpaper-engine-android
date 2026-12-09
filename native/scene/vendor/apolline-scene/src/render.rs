@@ -276,6 +276,8 @@ pub struct Renderer {
     clear: [f32; 3],
     parallax: Option<Parallax>,
     shake: Option<crate::scene::Shake>,
+    /// WE-ANDROID: the volume scripts give each sound they drive, by object.
+    volumes: Vec<(usize, f32)>,
     /// How far in front of the scene its camera is, in scene pixels, for what's drawn in
     /// perspective.
     camera: f32,
@@ -285,6 +287,8 @@ pub struct Renderer {
     eye: [f32; 2],
     inputs: Box<material::Inputs>,
     stage: Option<Box<Stage>>,
+    /// WE-ANDROID: the touch, 0..1 across the screen from the top left, and whether it is down.
+    touch: ([f32; 2], bool),
     /// Where the scripts' say over effects lands.
     wiring: scripted::Wiring,
     /// The objects whose finished pictures other layers' effects read.
@@ -313,11 +317,18 @@ impl Renderer {
 
     /// WE-ANDROID: stops drawing the objects with these names (all of a name's objects).
     pub fn hide_named(&mut self, names: &[String]) {
+        // WE-ANDROID: objects sharing a name are told apart as `name`, `name #2`, `name #3`.
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
         self.hidden = self
             .names
             .iter()
             .enumerate()
-            .filter(|(_, n)| names.iter().any(|h| h == *n))
+            .filter(|(_, n)| {
+                let count = counts.entry(n.as_str()).or_insert(0);
+                *count += 1;
+                let label = if *count == 1 { (*n).clone() } else { format!("{n} #{count}") };
+                names.iter().any(|h| *h == label)
+            })
             .map(|(i, _)| i)
             .collect();
     }
@@ -366,11 +377,13 @@ impl Renderer {
             clear: scene.clear,
             parallax: scene.parallax,
             shake: scene.shake,
+            volumes: Vec::new(),
             camera: scene.size.1 / 2.0 / (scene.fov.to_radians() / 2.0).tan(),
             zoom: scene.zoom,
             eye: [0.0; 2],
             inputs: Box::default(),
             stage: None,
+            touch: ([0.5, 0.5], false),
             wiring: scripted::Wiring::default(),
             composited: std::collections::BTreeSet::new(),
             frame: compose::Frame::default(),
@@ -417,6 +430,12 @@ impl Renderer {
         self.textures.len()
     }
 
+    /// WE-ANDROID: the volume, 0 and up, scripts now give each sound they drive, by the
+    /// object's place in the scene.
+    pub fn sound_volumes(&self) -> &[(usize, f32)] {
+        &self.volumes
+    }
+
     /// Runs the scene's scripts from here on, each `animate`.
     pub fn script(&mut self, stage: Stage) {
         self.stage = Some(Box::new(stage));
@@ -452,6 +471,44 @@ impl Renderer {
         self.wiring.apply(&mut self.layers, shown, values);
         if let (Some(bloom), Some(strength)) = (&self.bloom, self.wiring.bloom(values)) {
             bloom.strengthen(strength);
+        }
+        // WE-ANDROID: puppets' animation layers, sounds' volumes and the camera and clear
+        // colour the scripts drive. The shake and the parallax only run where the scene has
+        // them on.
+        self.wiring.pose(&mut self.layers, values);
+        self.volumes = self.wiring.volumes(values);
+        if let Some(shake) = self.shake.as_mut() {
+            let set = |key: &str, now: f32, top: f32| {
+                self.wiring
+                    .setting(values, key)
+                    .map_or(now, |value| value[0].clamp(0.0, top))
+            };
+            shake.amplitude = set("camerashakeamplitude", shake.amplitude, 10.0);
+            shake.roughness = set("camerashakeroughness", shake.roughness, 10.0);
+            shake.speed = set("camerashakespeed", shake.speed, 100.0);
+        }
+        if let Some(parallax) = self.parallax.as_mut() {
+            let set = |key: &str, now: f32| {
+                self.wiring
+                    .setting(values, key)
+                    .map_or(now, |value| value[0])
+            };
+            parallax.amount = set("cameraparallaxamount", parallax.amount);
+            parallax.delay = set("cameraparallaxdelay", parallax.delay).max(0.0);
+            parallax.mouse = set("cameraparallaxmouseinfluence", parallax.mouse);
+        }
+        if let Some(color) = self.wiring.setting(values, "clearcolor") {
+            self.clear = [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0));
+        }
+        // WE-ANDROID: text layers' fonts and background colours the scripts changed.
+        for (object, style) in stage.styled() {
+            for layer in self
+                .layers
+                .iter_mut()
+                .filter(|layer| layer.object == object)
+            {
+                unsafe { layer.restyle(gl, &style, &mut self.texture_bytes) };
+            }
         }
         for (object, text) in stage.written() {
             for layer in self
@@ -505,6 +562,14 @@ impl Renderer {
     pub fn set_daytime(&mut self, daytime: f32) {
         if daytime.is_finite() {
             self.inputs.daytime = daytime.rem_euclid(1.0);
+        }
+    }
+
+    /// WE-ANDROID: hands the touch to the scene's scripts (0..1 across the screen, y down).
+    pub fn set_cursor(&mut self, x: f32, y: f32, down: bool) {
+        self.touch = ([x, y], down);
+        if let Some(stage) = self.stage.as_mut() {
+            stage.set_cursor(f64::from(x), f64::from(y), down);
         }
     }
 
@@ -727,6 +792,10 @@ impl Renderer {
                         let middle = [self.size.0 / 2.0, self.size.1 / 2.0];
                         let camera = (middle, self.camera);
                         let pointer = geometry::pointed(&affine, self.size, self.inputs.pointer);
+                        let finger = (
+                            geometry::pointed(&affine, self.size, self.touch.0),
+                            self.touch.1,
+                        );
                         let count = swarm.update(
                             gl,
                             time,
@@ -735,6 +804,7 @@ impl Renderer {
                             layer.angle,
                             camera,
                             pointer,
+                            finger,
                             &self.inputs.spectrum,
                         );
                         gl.bind_vertex_array(Some(swarm.vao));

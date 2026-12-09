@@ -13,6 +13,11 @@ class NativeScene private constructor(private var handle: Long) {
         handle != 0L && nativeDraw(handle, width, height, time, delta, px, py)
 
     /** 64 left + 64 right bins, roughly 0..1. */
+    /** The touch as a share of the screen (y down) and whether a finger is down. */
+    fun setCursor(x: Float, y: Float, down: Boolean) {
+        if (handle != 0L) nativeSetCursor(handle, x, y, down)
+    }
+
     fun setSpectrum(bins: FloatArray) {
         if (handle != 0L && bins.size >= 128) nativeSetSpectrum(handle, bins)
     }
@@ -76,6 +81,12 @@ class NativeScene private constructor(private var handle: Long) {
         fun layerNames(projectDir: String, assetsDir: String?): List<String> =
             if (!loaded) emptyList() else nativeLayerNames(projectDir, assetsDir).lines().filter { it.isNotBlank() }
 
+        /** The wallpaper's user properties as a JSON array (see lib.rs nativeProperties). */
+        fun properties(projectDir: String, assetsDir: String?): String =
+            if (!loaded) "[]" else nativeProperties(projectDir, assetsDir)
+
+        @JvmStatic private external fun nativeProperties(project: String, assets: String?): String
+        @JvmStatic private external fun nativeSetCursor(handle: Long, x: Float, y: Float, down: Boolean)
         @JvmStatic private external fun nativeSetView(h: Long, dx: Float, zoom: Float, clamp: Boolean, hidden: String)
         @JvmStatic private external fun nativeLayerNames(project: String, assets: String?): String
         @JvmStatic private external fun nativeCreate(project: String, assets: String?, properties: String?): Long

@@ -85,6 +85,8 @@ pub struct Simulation {
     taken: u64,
     /// Where the pointer is in the system's own units, for control points locked to it.
     pointer: Option<[f32; 2]>,
+    /// WE-ANDROID: whether a finger is down, for systems that trail it.
+    touching: bool,
     /// What scripts scale the system's instance overrides by as it runs.
     tuning: Tuning,
     /// The most particles there's room for, whatever its count is tuned to.
@@ -168,6 +170,7 @@ impl Simulation {
             steps: 0,
             taken: 0,
             pointer: None,
+            touching: false,
             tuning: Tuning::default(),
             most: usize::MAX,
             serial: 0,
@@ -364,6 +367,19 @@ impl Simulation {
         ((self.system.max as f32 * self.tuning.count) as usize).min(self.most)
     }
 
+    /// WE-ANDROID: whether the system trails the pointer.
+    pub fn trails(&self) -> bool {
+        self.system.spawn.trail
+    }
+
+    /// WE-ANDROID: a finger went down or up.
+    pub fn touch(&mut self, down: bool) {
+        self.touching = down;
+        if let Some((leader, _)) = &mut self.leader {
+            leader.touch(down);
+        }
+    }
+
     /// The pointer moved to `at` in the system's own units.
     pub fn point(&mut self, at: [f32; 2]) {
         self.pointer = Some(at);
@@ -407,6 +423,9 @@ impl Simulation {
             self.follow_leader();
         } else {
             for at in 0..system.emitters.len() {
+                if system.spawn.trail && !self.touching {
+                    continue;
+                }
                 let mut owed = self.owed[at];
                 self.emit_owed(at, &mut owed, [0.0; 3], None);
                 self.owed[at] = owed;
@@ -589,7 +608,13 @@ impl Simulation {
         }
         let velocity = velocity.map(|velocity| velocity * tuning.speed);
         Particle {
-            position: [0, 1, 2].map(|axis| emitter.origin[axis] + offset[axis]),
+            position: {
+                let at = match (spawn.trail, self.pointer) {
+                    (true, Some([x, y])) => [x, y, 0.0],
+                    _ => [0.0; 3],
+                };
+                [0, 1, 2].map(|axis| emitter.origin[axis] + offset[axis] + at[axis])
+            },
             size,
             rotation: rotation[2],
             color,

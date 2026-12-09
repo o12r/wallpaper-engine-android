@@ -48,6 +48,13 @@ pub struct Scene {
     pub(crate) ids: std::collections::HashMap<i64, usize>,
     /// What in it isn't understood: keys, settings and changing values, read once.
     refused: Vec<Missing>,
+    /// WE-ANDROID: the scene's `general` as written, which scripts' scene settings start from.
+    pub(crate) general: Value,
+    /// WE-ANDROID: each image layer's `animationlayers` in full, hidden ones too, as a puppet's
+    /// animations and whether each shows; empty for the rest.
+    pub(crate) animation_layers: Vec<Vec<(crate::puppet::Posed, bool)>>,
+    /// WE-ANDROID: each sound object's `volume` as written.
+    pub(crate) volumes: Vec<Option<f32>>,
 }
 
 /// A SceneScript module on one of an object's values.
@@ -95,12 +102,30 @@ pub enum Target {
     Override(&'static str),
     /// One of the scene's own settings, which `SCENE` stands in for the object of.
     Scene(&'static str),
+    /// WE-ANDROID: one of an object's `animationlayers`, by its place in the list: its `rate`,
+    /// `blend` or `visible`.
+    Animation { layer: usize, key: &'static str },
+    /// WE-ANDROID: a sound object's `volume`.
+    Volume,
 }
 
 /// The object a script on the scene's own settings is on: none of them.
 pub(crate) const SCENE: usize = usize::MAX;
 /// The scene's settings scripts may drive.
-pub(crate) const GENERAL: &[&str] = &["bloomstrength"];
+// WE-ANDROID: the camera's shake and parallax and the clear colour too. The shake and the
+// parallax only run when the scene turns them on.
+pub(crate) const GENERAL: &[&str] = &[
+    "bloomstrength",
+    "camerashakeamplitude",
+    "camerashakeroughness",
+    "camerashakespeed",
+    "cameraparallaxamount",
+    "cameraparallaxdelay",
+    "cameraparallaxmouseinfluence",
+    "clearcolor",
+];
+/// WE-ANDROID: the animation layer values scripts may drive.
+pub(crate) const LAYER_KEYS: &[&str] = &["rate", "blend", "visible"];
 
 impl Script {
     /// The value it's on, as a scene author would find it.
@@ -114,6 +139,8 @@ impl Script {
             }
             Target::Override(key) => format!("instanceoverride.{key}"),
             Target::Scene(key) => format!("general.{key}"),
+            Target::Animation { layer, key } => format!("animationlayers[{layer}].{key}"),
+            Target::Volume => "volume".to_owned(),
         }
     }
 }
@@ -249,6 +276,14 @@ pub struct Text {
     /// The most lines, and whether a cut ends in an ellipsis.
     pub rows: Option<usize>,
     pub ellipsis: bool,
+    /// WE-ANDROID: `opaquebackground` with a black `backgroundcolor`, or with a script on it
+    /// (which then drives the colour): the layer's whole quad is opaque behind the words.
+    /// Other static colours aren't drawn.
+    pub opaque: bool,
+    /// WE-ANDROID: the `backgroundcolor` the words start on, as written.
+    pub background: [f32; 3],
+    /// WE-ANDROID: a script is on the layer's `font`, so the fonts it may name are kept.
+    pub font_scripted: bool,
 }
 
 /// A particle system placed in the scene.
@@ -326,6 +361,23 @@ impl Scene {
         scripts.extend(general_scripts(general));
         let animations = animations(raw, &objects);
         let crowded = animations.len() > MOST_TIMELINES;
+        // WE-ANDROID
+        let layered: Vec<_> = raw
+            .iter()
+            .zip(&objects)
+            .map(|(value, object)| match object {
+                Object::Image(_) => animation_layers(value),
+                _ => Vec::new(),
+            })
+            .collect();
+        let sounds: Vec<_> = raw
+            .iter()
+            .zip(&objects)
+            .map(|(value, object)| match object {
+                Object::Sound => Some(number(value.get("volume")).unwrap_or(1.0)),
+                _ => None,
+            })
+            .collect();
         Ok(Scene {
             size: size.unwrap_or(DEFAULT_SIZE),
             perspective: size.is_none(),
@@ -354,6 +406,9 @@ impl Scene {
                 .enumerate()
                 .filter_map(|(at, value)| Some((value.get("id")?.as_i64()?, at)))
                 .collect(),
+            general: general.cloned().unwrap_or(Value::Null),
+            animation_layers: layered,
+            volumes: sounds,
             refused: {
                 let mut refused = check::refusals(root);
                 if crowded {
@@ -459,6 +514,11 @@ impl Scene {
     }
 }
 
+/// WE-ANDROID: whether a value carries a script.
+fn scripted(value: &Value) -> bool {
+    value.get("script").is_some_and(Value::is_string)
+}
+
 fn object(value: &Value) -> Object {
     let field = |name: &str| value.get(name);
     if let Some(model) = text(field("image")) {
@@ -481,7 +541,8 @@ fn object(value: &Value) -> Object {
             layer: Image {
                 size: None,
                 anchor: [0.0; 2],
-                mode: 0,
+                // WE-ANDROID: text layers keep their colorBlendMode; the words' picture
+                // is blended with the frame under it like any image layer's.
                 animations: Vec::new(),
                 ..picture(value, "")
             },
@@ -499,6 +560,13 @@ fn object(value: &Value) -> Object {
             width: limit("limitwidth", "maxwidth"),
             rows: limit("limitrows", "maxrows").map(|rows| rows as usize),
             ellipsis: flag(field("limituseellipsis")).unwrap_or(false),
+            // WE-ANDROID
+            opaque: flag(field("opaquebackground")) == Some(true)
+                && field("backgroundcolor").is_none_or(|colour| {
+                    scripted(colour) || vector(field("backgroundcolor"), [1.0; 3]) == [0.0; 3]
+                }),
+            background: vector(field("backgroundcolor"), [0.0; 3]),
+            font_scripted: field("font").is_some_and(scripted),
         });
     }
     if let Some(file) = text(field("particle")) {
@@ -725,12 +793,15 @@ fn override_animations(object: usize, value: &Value) -> Vec<Animated> {
 fn scripts(raw: &[Value], objects: &[Object]) -> Vec<Script> {
     let mut found = Vec::new();
     for (at, (value, object)) in raw.iter().zip(objects).enumerate() {
-        let words: &[&'static str] = match object {
-            Object::Text(_) => &["text"],
-            Object::Image(_) | Object::Particles(_) | Object::Group => &[],
+        // WE-ANDROID: sounds' volume.
+        let (words, own): (&[&'static str], bool) = match object {
+            Object::Text(_) => (&["text", "font", "backgroundcolor"], true),
+            Object::Image(_) | Object::Particles(_) | Object::Group => (&[], true),
+            Object::Sound => (&["volume"], false),
             _ => continue,
         };
-        for &property in SCRIPTABLE.iter().chain(words) {
+        let plain_keys: &[&'static str] = if own { SCRIPTABLE } else { &[] };
+        for &property in plain_keys.iter().chain(words) {
             let Some(fields) = value.get(property).and_then(Value::as_object) else {
                 continue;
             };
@@ -739,7 +810,11 @@ fn scripts(raw: &[Value], objects: &[Object]) -> Vec<Script> {
             };
             found.push(Script {
                 object: at,
-                target: Target::Object(property),
+                target: if property == "volume" && matches!(object, Object::Sound) {
+                    Target::Volume
+                } else {
+                    Target::Object(property)
+                },
                 source: source.to_owned(),
                 properties: fields
                     .get("scriptproperties")
@@ -748,12 +823,66 @@ fn scripts(raw: &[Value], objects: &[Object]) -> Vec<Script> {
                     .unwrap_or_default(),
             });
         }
-        found.extend(effects::scripts(at, objects));
+        if own {
+            found.extend(effects::scripts(at, objects));
+        }
         if matches!(object, Object::Particles(_)) {
             found.extend(override_scripts(at, value));
         }
+        if matches!(object, Object::Image(_)) {
+            found.extend(layer_scripts(at, value));
+        }
     }
     found
+}
+
+/// WE-ANDROID: the scripts on an image layer's animation layers' rates, blends and visibility.
+fn layer_scripts(object: usize, value: &Value) -> Vec<Script> {
+    let layers = value.get("animationlayers").and_then(Value::as_array);
+    let mut found = Vec::new();
+    for (layer, entry) in layers.into_iter().flatten().enumerate() {
+        for &key in LAYER_KEYS {
+            let Some(fields) = entry.get(key).and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(source) = fields.get("script").and_then(Value::as_str) else {
+                continue;
+            };
+            found.push(Script {
+                object,
+                target: Target::Animation { layer, key },
+                source: source.to_owned(),
+                properties: fields
+                    .get("scriptproperties")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    found
+}
+
+/// WE-ANDROID: every one of an image layer's `animationlayers`, and whether each shows.
+fn animation_layers(value: &Value) -> Vec<(crate::puppet::Posed, bool)> {
+    value
+        .get("animationlayers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|layer| {
+            let animation = number(layer.get("animation"));
+            (
+                crate::puppet::Posed {
+                    animation: animation.unwrap_or(0.0) as u32,
+                    rate: number(layer.get("rate")).unwrap_or(1.0),
+                    blend: number(layer.get("blend")).unwrap_or(1.0),
+                    additive: flag(layer.get("additive")).unwrap_or(false),
+                },
+                animation.is_some() && flag(layer.get("visible")).unwrap_or(true),
+            )
+        })
+        .collect()
 }
 
 /// The scripts on the scene's own settings.

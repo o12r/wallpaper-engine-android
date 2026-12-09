@@ -53,8 +53,17 @@ class MainActivity : ComponentActivity() {
         if (s.prompted || s.active.value) return
         if (!com.weworkshop.app.AppSettings.musicReactive.value) return
         if (!com.weworkshop.app.wallpaper.MusicBridge.hasAudioPermission(this)) return
+        val p = getSharedPreferences("settings", MODE_PRIVATE)
+        if (p.getBoolean("capture_never", false)) return
         s.prompted = true
-        captureConsent.launch(s.requestIntent(this))
+        // WE-ANDROID: explain first; the system capture dialog only appears if the user agrees.
+        android.app.AlertDialog.Builder(this)
+            .setTitle(com.weworkshop.app.R.string.consent_title)
+            .setMessage(com.weworkshop.app.R.string.consent_msg)
+            .setPositiveButton(com.weworkshop.app.R.string.consent_allow) { _, _ -> captureConsent.launch(s.requestIntent(this)) }
+            .setNeutralButton(com.weworkshop.app.R.string.consent_later, null)
+            .setNegativeButton(com.weworkshop.app.R.string.consent_never) { _, _ -> p.edit().putBoolean("capture_never", true).apply() }
+            .show()
     }
 }
 

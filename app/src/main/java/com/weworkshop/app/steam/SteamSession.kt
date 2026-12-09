@@ -131,6 +131,9 @@ object SteamSession {
         val config = SteamConfiguration.create { b ->
             b.withServerListProvider(FileServerListProvider(java.io.File(context.applicationContext.filesDir, "steam_servers.bin")))
             b.withCellID(prefs.getInt(KEY_CELL, 0))
+            // WE-ANDROID: TCP-only with a 5 s timeout made every blocked CM port cost 5 s. WebSocket rides 443 (the port steamcommunity already works on); fail faster.
+            b.withProtocolTypes(java.util.EnumSet.of(`in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.WEB_SOCKET, `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes.TCP))
+            b.withConnectionTimeout(3000L)
         }
         client = SteamClient(config)
         manager = CallbackManager(client)

@@ -8,6 +8,9 @@ mod fonts;
 
 pub(crate) use fonts::{FONT_BYTES, parse, system, warm};
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, point};
 
 use crate::scene::Text;
@@ -25,6 +28,7 @@ pub const CHARACTERS: usize = 4096;
 const SHARPER: f32 = 2.0;
 
 /// How a text layer's words are drawn, whatever they say.
+#[derive(Clone)]
 pub struct Lettering {
     /// The layer's font first, then fonts for what it has no glyphs for.
     fonts: Vec<FontArc>,
@@ -36,6 +40,13 @@ pub struct Lettering {
     width: Option<f32>,
     rows: Option<usize>,
     ellipsis: bool,
+    /// WE-ANDROID: words on an opaque quad of this colour (`background`), which scripts may
+    /// change, and the fonts a script may switch the layer to, by name, and the words it
+    /// was prepared with.
+    opaque: bool,
+    background: [f32; 3],
+    faces: Arc<HashMap<String, FontArc>>,
+    pub words: String,
     /// Texels to a scene pixel.
     texel: f32,
 }
@@ -74,12 +85,42 @@ impl Lettering {
                 .map(|width| width.min(1e6)),
             rows: text.rows.filter(|rows| *rows > 0),
             ellipsis: text.ellipsis,
+            opaque: text.opaque,
+            background: text.background,
+            faces: Arc::default(),
+            words: text.text.clone(),
             texel: if effects {
                 1.0
             } else {
                 (scale * SHARPER).clamp(1.0, 4.0)
             },
         }
+    }
+
+    /// WE-ANDROID: keeps the fonts a script may switch the layer to.
+    pub fn with_faces(mut self, faces: HashMap<String, FontArc>) -> Self {
+        self.faces = Arc::new(faces);
+        self
+    }
+
+    /// WE-ANDROID: the same lettering in another of the fonts it keeps, none when it has no
+    /// such font. The fonts for what that one has no glyphs for stay.
+    pub fn in_font(&self, name: &str) -> Option<Self> {
+        let font = self.faces.get(name)?.clone();
+        let mut next = self.clone();
+        next.fonts[0] = font;
+        Some(next)
+    }
+
+    /// WE-ANDROID: the same lettering on another background colour, none when the layer's
+    /// background isn't drawn or is already that.
+    pub fn on_background(&self, colour: [f32; 3]) -> Option<Self> {
+        if !self.opaque || self.background == colour {
+            return None;
+        }
+        let mut next = self.clone();
+        next.background = colour;
+        Some(next)
     }
 
     /// The words drawn, laid out, wrapped and cut to the layer's limits.
@@ -126,7 +167,7 @@ impl Lettering {
         }
         let size = (width as f32 / texel, height as f32 / texel);
         Raster {
-            texture: texture(width, height, coverage),
+            texture: texture(width, height, coverage, self.opaque.then(|| ground(self.background))),
             size,
             anchor: [
                 self.align[0] * (0.5 - self.padding[0] / size.0),
@@ -304,8 +345,18 @@ fn wrap(letters: Vec<Letter>, width: f32, lines: &mut Vec<Vec<Letter>>) {
     lines.push(line);
 }
 
+/// WE-ANDROID: how light a background colour is, 0 to 1. The picture has one colour channel,
+/// which the layer's tint multiplies, so a background can only be a grey of the tint.
+fn ground(colour: [f32; 3]) -> f32 {
+    (0.299 * colour[0] + 0.587 * colour[1] + 0.114 * colour[2]).clamp(0.0, 1.0)
+}
+
 /// White words in their coverage, with mipmaps for when the layer is drawn small.
-fn texture(width: u32, height: u32, coverage: Vec<u8>) -> Texture {
+/// WE-ANDROID: with a `ground`, the picture is opaque. A dark one has the words (the layer's
+/// tint times coverage) over that grey of the tint; black is exactly a black background for
+/// any tint. A light one can't have light words on it under a tint, so it is drawn as inverse
+/// video: black words on the tint scaled by the ground.
+fn texture(width: u32, height: u32, coverage: Vec<u8>, ground: Option<f32>) -> Texture {
     let mut levels = vec![(width, height, coverage)];
     while let Some((width, height, pixels)) = levels.last()
         && (*width > 1 || *height > 1)
@@ -321,7 +372,18 @@ fn texture(width: u32, height: u32, coverage: Vec<u8>) -> Texture {
                 channels: Channels::Rg,
                 pixels: coverage
                     .into_iter()
-                    .flat_map(|cover| [255, cover])
+                    .flat_map(|cover| match ground {
+                        None => [255, cover],
+                        Some(ground) => {
+                            let cover = f32::from(cover) / 255.0;
+                            let light = if ground > 0.5 {
+                                ground * (1.0 - cover)
+                            } else {
+                                ground + (1.0 - ground) * cover
+                            };
+                            [(light * 255.0).round() as u8, 255]
+                        }
+                    })
                     .collect(),
             })
             .collect(),
