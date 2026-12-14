@@ -58,3 +58,10 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # Tests run after the APK is uploaded, so a failing test never holds back the build.
+      - name: JVM unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Scene renderer tests (host)
+        run: bash scripts/test-native.sh
