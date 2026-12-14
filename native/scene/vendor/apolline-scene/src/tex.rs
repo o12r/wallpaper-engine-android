@@ -557,12 +557,29 @@ mod tests {
     #[test]
     fn the_decode_budget_includes_previous_frames() {
         let built = Built { out: Vec::new() }.mip(2, 2, None, &[1; 16]);
-        assert!(mip(&mut Reader::new(&built.out), 2, Format::Rgba8888, -1, 15).is_err());
+        assert!(
+            mip(
+                &mut Reader::new(&built.out),
+                2,
+                Format::Rgba8888,
+                -1,
+                15,
+                &mut None
+            )
+            .is_err()
+        );
         assert_eq!(
-            mip(&mut Reader::new(&built.out), 2, Format::Rgba8888, -1, 16)
-                .unwrap()
-                .pixels
-                .len(),
+            mip(
+                &mut Reader::new(&built.out),
+                2,
+                Format::Rgba8888,
+                -1,
+                16,
+                &mut None
+            )
+            .unwrap()
+            .pixels
+            .len(),
             16
         );
     }
@@ -574,7 +591,17 @@ mod tests {
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let built = Built { out: Vec::new() }.mip(1, 1, None, &png);
-        assert!(mip(&mut Reader::new(&built.out), 3, Format::Rgba8888, 13, 64).is_err());
+        assert!(
+            mip(
+                &mut Reader::new(&built.out),
+                3,
+                Format::Rgba8888,
+                13,
+                64,
+                &mut None
+            )
+            .is_err()
+        );
     }
 
     #[test]

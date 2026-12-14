@@ -243,7 +243,7 @@ object Workshop {
         return d.toItem().also { cache[id] = it }
     }
 
-    private fun PublishedFileDetails.toItem() = WorkshopItem(
+    internal fun PublishedFileDetails.toItem() = WorkshopItem(
         id = publishedfileid,
         title = title.ifBlank { "#$publishedfileid" },
         previewUrl = previewUrl,

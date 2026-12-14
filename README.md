@@ -67,6 +67,13 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
 Release builds are signed with the key described in a git‑ignored `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`); without it they fall back to the debug key.
 
+### Tests
+
+```
+./gradlew testDebugUnitTest      # JVM tests: workshop details, scene.pkg / .tex parsing, download queue and index
+scripts/test-native.sh           # Rust tests of the vendored scene renderer (host toolchain only)
+```
+
 ---
 
 ## 简体中文

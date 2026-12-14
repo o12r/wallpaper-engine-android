@@ -38,30 +38,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
-
-sealed interface DownloadStatus {
-    data object Queued : DownloadStatus
-    data class Running(val progress: Float, val message: String, val speedBps: Long = 0) : DownloadStatus
-    /** [filesMissing] is set when the folder a finished item points at is gone (deleted elsewhere). */
-    data class Done(val exportedTo: String?, val filesMissing: Boolean = false) : DownloadStatus
-    data class Failed(val message: String) : DownloadStatus
-}
-
-data class DownloadEntry(
-    val id: Long,
-    val title: String,
-    val previewUrl: String,
-    val type: String?,
-    val fileSize: Long,
-    val status: DownloadStatus,
-    /** Set for items found by [DownloadManager.scanPublic]: their files are read in place from here. */
-    val localDir: String? = null,
-)
 
 /**
  * Parallel workshop download queue (up to [AppSettings.concurrentDownloads] items at once). Items land in app-specific storage
@@ -116,7 +96,7 @@ object DownloadManager {
 
     fun enqueue(item: WorkshopItem) {
         val cur = _entries.value[item.id]
-        if (cur != null && (cur.status is DownloadStatus.Queued || cur.status is DownloadStatus.Running)) return
+        if (!DownloadQueue.canEnqueue(cur)) return
         synchronized(previousStatus) { previousStatus[item.id] = cur }
         val entry = DownloadEntry(item.id, item.title, item.previewUrl, item.type, item.fileSize, DownloadStatus.Queued)
         _entries.update { it + (item.id to entry) }
@@ -179,17 +159,12 @@ object DownloadManager {
 
     /** Moves a queued item by [delta] places (negative = earlier). */
     fun move(id: Long, delta: Int) {
-        _queue.update { q ->
-            val i = q.indexOf(id)
-            if (i < 0) return@update q
-            val j = (i + delta).coerceIn(0, q.lastIndex)
-            q.toMutableList().apply { removeAt(i); add(j, id) }
-        }
+        _queue.update { DownloadQueue.move(it, id, delta) }
     }
 
     /** Moves a queued item to the front so it downloads next. */
     fun moveToFront(id: Long) {
-        _queue.update { q -> if (id in q) listOf(id) + (q - id) else q }
+        _queue.update { DownloadQueue.moveToFront(it, id) }
     }
 
     /** Removes the entry; with [files] also its folder (the app copy, and the in-place folder of scanned items). */
@@ -463,14 +438,9 @@ object DownloadManager {
             val files = dir.walkTopDown().onEnter { it.name != DepotDownloader.CONFIG_DIR }.filter { it.isFile }.toList()
             if (files.isEmpty()) continue
             val meta = runCatching { JSONObject(File(dir, "project.json").readText()) }.getOrNull()
-            val type = meta?.optString("type")?.trim()?.takeIf { it.isNotEmpty() }
-                ?.lowercase()?.replaceFirstChar { it.uppercase() }
-                ?: when {
-                    files.any { it.name.equals("scene.pkg", true) } -> "Scene"
-                    files.any { it.name.equals("index.html", true) } -> "Web"
-                    files.any { it.extension.lowercase() in VIDEO_EXTENSIONS } -> "Video"
-                    else -> cur?.type
-                }
+            val type = DownloadIndex.typeFromProject(meta?.optString("type"))
+                ?: DownloadIndex.typeFromFileNames(files.map { it.name })
+                ?: cur?.type
             val preview = meta?.optString("preview")?.takeIf { it.isNotBlank() }?.let { File(dir, it) }?.takeIf { it.isFile }
                 ?: files.firstOrNull { it.nameWithoutExtension.equals("preview", true) }
             val entry = DownloadEntry(
@@ -489,8 +459,6 @@ object DownloadManager {
         added
     }
 
-    private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "m4v")
-
     // endregion
 
     // region persistence
@@ -498,21 +466,7 @@ object DownloadManager {
     private fun loadIndex() {
         try {
             if (!indexFile.exists()) return
-            val arr = JSONArray(indexFile.readText())
-            val map = mutableMapOf<Long, DownloadEntry>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val id = o.getLong("id")
-                val status = when (o.optString("status")) {
-                    "done" -> DownloadStatus.Done(o.optString("exported").ifEmpty { null }, o.optBoolean("missing"))
-                    else -> DownloadStatus.Failed(o.optString("error").ifEmpty { App.str(R.string.dl_interrupted) })
-                }
-                map[id] = DownloadEntry(
-                    id, o.getString("title"), o.optString("preview"),
-                    o.optString("type").ifEmpty { null }, o.optLong("size"), status,
-                    o.optString("dir").ifEmpty { null },
-                )
-            }
+            val map = DownloadIndex.decode(indexFile.readText()) { App.str(R.string.dl_interrupted) }
             _entries.value = map
             healEntries(map)
         } catch (t: Throwable) {
@@ -550,15 +504,8 @@ object DownloadManager {
                     ?: dir.listFiles()?.firstOrNull { it.isFile && it.nameWithoutExtension.equals("preview", true) }
                 if (preview != null) fixed = fixed.copy(previewUrl = Uri.fromFile(preview).toString())
             }
-            // A web project can carry an mp4 and a scene can carry its converted video, so the markers
-            // are checked in order of certainty rather than trusting the stored type.
-            val names = dir.listFiles()?.map { it.name.lowercase() }.orEmpty()
-            val type = when {
-                names.contains("scene.pkg") -> "Scene"
-                names.contains("index.html") -> "Web"
-                names.any { it.substringAfterLast('.', "") in VIDEO_EXTENSIONS } -> "Video"
-                else -> null
-            }
+            // The files' markers are more certain than the stored type.
+            val type = DownloadIndex.typeFromFileNames(dir.listFiles()?.map { it.name }.orEmpty())
             if (type != null && type != fixed.type) fixed = fixed.copy(type = type)
             if (fixed != e) {
                 map[id] = fixed
@@ -574,23 +521,7 @@ object DownloadManager {
     @Synchronized
     private fun saveIndex() {
         try {
-            val arr = JSONArray()
-            for (e in _entries.value.values) {
-                val o = JSONObject()
-                    .put("id", e.id).put("title", e.title).put("preview", e.previewUrl)
-                    .put("type", e.type ?: "").put("size", e.fileSize)
-                if (e.localDir != null) o.put("dir", e.localDir)
-                when (val s = e.status) {
-                    is DownloadStatus.Done -> {
-                        o.put("status", "done").put("exported", s.exportedTo ?: "")
-                        if (s.filesMissing) o.put("missing", true)
-                    }
-                    is DownloadStatus.Failed -> o.put("status", "failed").put("error", s.message)
-                    else -> o.put("status", "failed").put("error", App.str(R.string.dl_interrupted))
-                }
-                arr.put(o)
-            }
-            indexFile.writeText(arr.toString())
+            indexFile.writeText(DownloadIndex.encode(_entries.value.values) { App.str(R.string.dl_interrupted) })
         } catch (t: Throwable) {
             Log.w(TAG, "failed to save index", t)
         }

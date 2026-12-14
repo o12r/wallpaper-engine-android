@@ -2,7 +2,7 @@ use super::folder;
 use crate::Project;
 use crate::project::Blending;
 
-const FONT: &[u8] = include_bytes!("../../../tests/fonts/Cantarell-Regular.ttf");
+const FONT: &[u8] = include_bytes!("../../../tests/fonts/Lato-Regular.ttf");
 
 fn project(name: &str, scene: &str) -> std::path::PathBuf {
     let folder = folder(name);

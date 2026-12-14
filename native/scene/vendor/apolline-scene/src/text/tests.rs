@@ -1,7 +1,7 @@
 use super::*;
 use crate::scene::Image;
 
-const FONT: &[u8] = include_bytes!("../../tests/fonts/Cantarell-Regular.ttf");
+const FONT: &[u8] = include_bytes!("../../tests/fonts/Lato-Regular.ttf");
 
 fn words(text: &str) -> Text {
     Text {

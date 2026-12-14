@@ -103,4 +103,8 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-effect:1.11.1")
+
+    // JVM unit tests (./gradlew testDebugUnitTest). android.jar's org.json is a stub there, so use the real one.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }
