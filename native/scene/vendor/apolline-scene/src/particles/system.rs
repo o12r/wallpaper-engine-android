@@ -935,8 +935,9 @@ mod tests {
     fn anything_not_understood_is_refused_by_name() {
         for (from, to, expected) in [
             (
+                // WE-ANDROID: "rope" is drawn now, so an unknown renderer stands in.
                 r#""name": "sprite""#,
-                r#""name": "rope""#,
+                r#""name": "lightning""#,
                 "renderers other",
             ),
             (
@@ -994,5 +995,8 @@ mod tests {
             let error = System::parse(&json).unwrap_err().to_string();
             assert!(error.contains(expected), "{expected}: {error}");
         }
+        // WE-ANDROID: a rope renderer is read (drawn as a ribbon through the particles).
+        let rope = RAIN.replacen(r#""name": "sprite""#, r#""name": "rope""#, 1);
+        assert!(System::parse(&rope).is_ok());
     }
 }

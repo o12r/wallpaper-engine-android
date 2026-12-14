@@ -136,6 +136,9 @@ fn corners_move_with_the_bones_they_hang_from() {
 fn a_skeleton_of_a_version_not_worked_out_is_refused() {
     let mut bytes = arm();
     let at = bytes.windows(8).position(|w| w == b"MDLS0002").unwrap();
+    // WE-ANDROID: version 4 reads as 2 and 3 do; 5 is the first not worked out.
     bytes[at + 7] = b'4';
+    assert!(Puppet::parse(&bytes).is_ok());
+    bytes[at + 7] = b'5';
     assert!(Puppet::parse(&bytes).is_err());
 }

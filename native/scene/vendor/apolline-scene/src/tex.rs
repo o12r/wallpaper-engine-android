@@ -517,8 +517,25 @@ mod tests {
             .u32(u32::MAX)
             .u32(1)
             .out;
-        let refused = Texture::parse(&data).err().map(|err| err.to_string());
-        assert!(refused.unwrap_or_default().contains("video"));
+        // WE-ANDROID: video textures are read now, so this one fails only for being cut short.
+        assert!(Texture::parse(&data).is_err());
+    }
+
+    #[test]
+    fn a_video_texture_keeps_its_mp4_behind_a_black_placeholder() {
+        // WE-ANDROID: the host decodes the MP4; the pixels stand in until it does.
+        let mp4 = b"\0\0\0\x18ftypisom and the rest";
+        let data = Built::new(0, 0, (2, 2), "TEXB0004", 1)
+            .u32(u32::MAX) // no FreeImage format
+            .u32(1) // a video
+            .u32(1)
+            .mip(2, 2, None, mp4)
+            .out;
+        let texture = Texture::parse(&data).unwrap();
+        assert_eq!(texture.video.as_deref().map(Vec::as_slice), Some(&mp4[..]));
+        let mip = &texture.images[0][0];
+        assert_eq!((mip.width, mip.height), (2, 2));
+        assert_eq!(mip.pixels, [0, 0, 0, 255].repeat(4));
     }
 
     #[test]

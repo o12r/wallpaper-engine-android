@@ -57,10 +57,12 @@ fn system_fonts_stand_in_with_wallpaper_engines_own_and_missing_fonts_refuse() {
     std::fs::write(assets.join("fonts/NotoSans-Regular.ttf"), FONT).unwrap();
     let project = Project::open(&folder, Some(&assets)).unwrap();
     assert!(project.prepare().unwrap().layers[0].text.is_some());
+    // WE-ANDROID: a font that can't be found draws in the stock font instead, so only a host
+    // without the stock font leaves the layer out.
     let bare = Project::open(&folder, None).unwrap();
-    let refused = bare.prepare().err().unwrap().to_string();
+    let refused = super::refused(&bare);
     assert!(
-        refused.contains("label") && refused.contains("nonesuch"),
+        refused.contains("label") && refused.contains("NotoSans-Regular.ttf"),
         "{refused}"
     );
     std::fs::write(
@@ -68,7 +70,8 @@ fn system_fonts_stand_in_with_wallpaper_engines_own_and_missing_fonts_refuse() {
         scene.replace("systemfont_nonesuch", "fonts/absent.ttf"),
     )
     .unwrap();
-    let refused = bare.prepare().err().unwrap().to_string();
-    assert!(refused.contains("absent.ttf"), "{refused}");
+    assert!(project.prepare().unwrap().layers[0].text.is_some());
+    let refused = super::refused(&bare);
+    assert!(refused.contains("NotoSans-Regular.ttf"), "{refused}");
     std::fs::remove_dir_all(folder).unwrap();
 }

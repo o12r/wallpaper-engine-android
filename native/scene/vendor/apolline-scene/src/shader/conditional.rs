@@ -218,9 +218,10 @@ mod tests {
 
     #[test]
     fn malformed_or_hostile_directives_fail_explicitly() {
+        // WE-ANDROID: a stray #endif is ignored, as Wallpaper Engine does.
+        assert!(select("#endif", &BTreeMap::new()).is_ok());
         for source in [
             "#else",
-            "#endif",
             "#elif 1",
             "#if 1",
             "#if 1\n#else\n#else\n#endif",

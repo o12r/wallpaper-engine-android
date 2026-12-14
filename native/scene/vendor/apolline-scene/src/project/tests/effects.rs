@@ -1,5 +1,7 @@
-use super::{folder, texture};
+use super::{folder, left_out, texture};
 use crate::Project;
+use crate::project::material::Resources;
+use crate::scene::{Object, Scene};
 use std::path::Path;
 
 /// A scene with one layer carrying `effects`, a pass-through effect `copy` and a tint effect
@@ -57,10 +59,34 @@ fn scene(name: &str, effects: &str) -> std::path::PathBuf {
     folder
 }
 
+/// Why the scene, or a part of it, isn't drawn; "drawn" when all of it is.
+///
+/// WE-ANDROID: `prepare` is lenient. What upstream refuses the scene for is left out instead, and
+/// a layer whose effects can't be built is drawn without them; those reasons are given here.
 fn refusal(folder: &Path) -> String {
-    match Project::open(folder, None).unwrap().prepare() {
+    let project = Project::open(folder, None).unwrap();
+    let prepared = match project.prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => return error.to_string(),
+    };
+    let (left, _) = left_out(&project);
+    if !left.is_empty() {
+        return left;
+    }
+    let scene = Scene::from_value(&project.json(&project.scene).unwrap()).unwrap();
+    let Some(Object::Image(image)) = scene.objects.first() else {
+        return "drawn".into();
+    };
+    let mut remaining = crate::files::DECODED_BYTES;
+    match project.effects(image, &mut Resources::default(), &mut remaining, true) {
         Ok(_) => "drawn".into(),
-        Err(error) => error.to_string(),
+        Err(error) => {
+            assert!(
+                prepared.layers[0].effects.is_empty(),
+                "a layer whose effects fail is drawn without them"
+            );
+            error.to_string()
+        }
     }
 }
 
@@ -147,7 +173,11 @@ fn a_hidden_effect_that_cant_be_drawn_fails_only_the_scripts_that_show_it() {
         .unwrap();
         let project = Project::open(&folder, None).unwrap();
         if shown {
-            let refused = refusal(&folder);
+            // WE-ANDROID: failing scripts no longer refuse the scene in `prepare`; staging it does.
+            let refused = match project.prepare().unwrap().stage() {
+                Ok(_) => "staged".to_string(),
+                Err(error) => error.to_string(),
+            };
             assert!(
                 refused.contains("effects[0].visible")
                     && refused
@@ -280,7 +310,14 @@ fn a_pointer_reader_waits_for_a_host_that_gives_the_pointer() {
     )
     .unwrap();
     let project = Project::open(&folder, None).unwrap();
-    assert!(refusal(&folder).contains("pointer parallax"));
+    // WE-ANDROID: `prepare` no longer refuses a pointer reader: it is drawn, and reads the pointer.
+    assert_eq!(refusal(&folder), "drawn");
+    assert!(
+        project.prepare().unwrap().layers[0].effects[0]
+            .fragment
+            .reads
+            .pointer
+    );
     let snapshot = project.prepare_snapshot().unwrap();
     assert!(snapshot.layers[0].effects[0].fragment.reads.pointer);
     std::fs::remove_dir_all(folder).unwrap();

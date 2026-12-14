@@ -24,6 +24,26 @@ fn texture_format(width: u32, height: u32, format: u32, channels: u32) -> Vec<u8
     out
 }
 
+/// WE-ANDROID: `prepare` is lenient. What upstream refuses the scene for is left out instead:
+/// this gives what `prepare` would leave out (missing features and skipped layers, one per line)
+/// and how many layers it draws.
+fn left_out(project: &Project) -> (String, usize) {
+    let root = project.json(&project.scene).unwrap();
+    let scene = Scene::from_value(&root).unwrap();
+    let mut reasons: Vec<String> = scene.missing().iter().map(|m| m.to_string()).collect();
+    let (layers, skipped) = project.prepare_layers(&scene, crate::files::DECODED_BYTES, true);
+    reasons.extend(skipped);
+    (reasons.join("\n"), layers.len())
+}
+
+/// Why `prepare` refuses the scene or (WE-ANDROID: it is lenient) leaves parts of it out.
+fn refused(project: &Project) -> String {
+    match project.prepare() {
+        Ok(_) => left_out(project).0,
+        Err(error) => error.to_string(),
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("apolline-scene-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -113,13 +133,10 @@ fn static_fragment_materials_prepare_with_bound_properties_and_shared_sources() 
         "uniform float u_Amount; // {\"material\":\"amount\",\"default\":1}\nvarying vec4 v_TexCoord;\nvoid main() { gl_FragColor = vec4(v_TexCoord.zw, u_Amount, 1.0); }",
     )
     .unwrap();
-    let refused = project.prepare().err().map(|err| err.to_string());
-    assert!(
-        refused
-            .as_deref()
-            .is_some_and(|err| err.contains("vertex shader")),
-        "{refused:?}"
-    );
+    // WE-ANDROID: `prepare` is lenient: layers whose material can't be built are left out.
+    let (refused, drawn) = left_out(&project);
+    assert_eq!(drawn, 0);
+    assert!(refused.contains("vertex shader"), "{refused}");
     std::fs::write(
         folder.join("shaders/demo.vert"),
         "attribute vec3 a_Position;\nattribute vec2 a_TexCoord;\nuniform mat4 g_ModelViewProjectionMatrix;\nuniform float u_Amount; // {\"material\":\"amount\",\"default\":1}\nvarying vec4 v_TexCoord;\nvoid main() { gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix); v_TexCoord = vec4(a_TexCoord, a_TexCoord * u_Amount); }",
@@ -419,13 +436,26 @@ fn repeated_layers_share_pixels_and_hidden_layers_need_no_files() {
     assert_eq!(layers[0].texture.width, 4);
     std::fs::write(folder.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":100,"height":100}},"objects":[{"image":"model.json"}]}"#).unwrap();
     assert_eq!(project.prepare_still().unwrap().layers.len(), 1);
-    for feature in [
-        r#"{"particle":"rain.json"}"#,
-        r#"{"image":"model.json","origin":{"script":"export function update(value) { return value; }","value":"0 0 0"}}"#,
-    ] {
-        std::fs::write(folder.join("scene.json"), format!(r#"{{"general":{{"orthogonalprojection":{{"width":100,"height":100}}}},"objects":[{feature}]}}"#)).unwrap();
-        assert!(project.prepare_still().is_err());
-    }
+    let scene_of = |feature: &str| {
+        format!(
+            r#"{{"general":{{"orthogonalprojection":{{"width":100,"height":100}}}},"objects":[{feature}]}}"#
+        )
+    };
+    std::fs::write(folder.join("scene.json"), scene_of(r#"{"image":"model.json","origin":{"script":"export function update(value) { return value; }","value":"0 0 0"}}"#)).unwrap();
+    assert!(project.prepare_still().is_err());
+    // WE-ANDROID: `prepare` is lenient: a particle system whose file is missing is left out,
+    // so what's left is still.
+    std::fs::write(
+        folder.join("scene.json"),
+        scene_of(r#"{"particle":"rain.json"}"#),
+    )
+    .unwrap();
+    assert_eq!(project.prepare_still().unwrap().layers.len(), 0);
+    assert!(
+        left_out(&project).0.contains("rain.json"),
+        "{}",
+        left_out(&project).0
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -486,7 +516,14 @@ fn a_scripted_scene_keeps_hidden_layers_for_its_scripts_to_show() {
         format!(r#"{{"general":{{"orthogonalprojection":{{"width":100,"height":100}}}},"objects":[{{"name":"puppet","image":"model.json","alpha":{{"script":{broken},"value":1}}}}]}}"#),
     )
     .unwrap();
-    let error = project.prepare().err().unwrap().to_string();
+    // WE-ANDROID: failing scripts no longer refuse the scene in `prepare`; staging it does.
+    let error = project
+        .prepare()
+        .unwrap()
+        .stage()
+        .err()
+        .unwrap()
+        .to_string();
     assert!(
         error.contains("puppet's alpha") && error.contains("getAnimationLayer"),
         "{error}"
@@ -527,10 +564,12 @@ fn snapshots_allow_neutral_parallax_but_refuse_texture_animation_and_scripts() {
     std::fs::write(folder.join("project.json"), "{}").unwrap();
     std::fs::write(folder.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":10,"height":10},"cameraparallax":true},"objects":[]}"#).unwrap();
     let project = Project::open(&folder, None).unwrap();
-    assert!(project.prepare().is_err());
+    // WE-ANDROID: `prepare` is lenient: pointer parallax it can't follow is let be, not refused.
+    assert!(project.prepare().is_ok());
     assert!(project.prepare_snapshot().is_ok());
     std::fs::write(folder.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":10,"height":10},"zoom":{"script":"time","value":1}}}"#).unwrap();
-    assert!(project.prepare_snapshot().is_err());
+    // WE-ANDROID: `prepare` is lenient: a scripted camera it can't run is let be, not refused.
+    assert!(project.prepare_snapshot().unwrap().scene.scripts.is_empty());
     std::fs::create_dir(folder.join("materials")).unwrap();
     std::fs::write(folder.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":10,"height":10}},"objects":[{"image":"model.json"}]}"#).unwrap();
     std::fs::write(folder.join("model.json"), r#"{"material":"material.json"}"#).unwrap();
@@ -542,14 +581,10 @@ fn snapshots_allow_neutral_parallax_but_refuse_texture_animation_and_scripts() {
     let mut animated = texture(1, 1);
     animated[22..26].copy_from_slice(&crate::tex::ANIMATED.to_le_bytes());
     std::fs::write(folder.join("materials/animated.tex"), animated).unwrap();
-    assert!(
-        project
-            .prepare_snapshot()
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("animated")
-    );
+    // WE-ANDROID: the layer with the animated texture is left out instead.
+    assert!(project.prepare_snapshot().unwrap().layers.is_empty());
+    let (refused, _) = left_out(&project);
+    assert!(refused.contains("animated"), "{refused}");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -918,7 +953,11 @@ fn a_stock_image_pass_plays_a_sprite_sheets_frames() {
             format!(r#"{{"general":{{"orthogonalprojection":{{"width":10,"height":10}}}},"objects":{objects}}}"#),
         )
         .unwrap();
-        let refused = project.prepare().err().unwrap().to_string();
+        // WE-ANDROID: `prepare` is lenient: the plain layer is left out and the sprite drawn.
+        let prepared = project.prepare().unwrap();
+        assert_eq!(prepared.layers.len(), 1, "{objects}");
+        assert!(prepared.layers[0].sprite, "{objects}");
+        let (refused, _) = left_out(&project);
         assert!(
             refused.starts_with("plain: ")
                 && refused.contains("animated")
@@ -929,7 +968,8 @@ fn a_stock_image_pass_plays_a_sprite_sheets_frames() {
     std::fs::write(folder.join("scene.json"), r#"{"general":{"orthogonalprojection":{"width":10,"height":10}},"objects":[{"image":"model.json"}]}"#).unwrap();
     // Asked to play frames its texture hasn't.
     std::fs::write(folder.join("materials/sheet.tex"), still).unwrap();
-    let refused = project.prepare().err().unwrap().to_string();
+    let (refused, drawn) = left_out(&project);
+    assert_eq!(drawn, 0);
     assert!(refused.contains("no frames"), "{refused}");
     std::fs::remove_dir_all(folder).unwrap();
 }

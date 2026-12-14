@@ -59,7 +59,7 @@ fn particle_materials_beyond_the_plain_sprite_are_refused() {
     .enumerate()
     {
         let folder = scene(&format!("particle-refusal-{at}"), material);
-        let refused = Project::open(&folder, None).unwrap().prepare().err().unwrap().to_string();
+        let refused = super::refused(&Project::open(&folder, None).unwrap());
         assert!(refused.contains(expected), "{expected}: {refused}");
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -112,12 +112,7 @@ fn an_instance_scales_its_system_and_unknown_overrides_are_refused() {
         scene.replace(r#""rate":2"#, r#""wobble":2"#),
     )
     .unwrap();
-    let refused = Project::open(&folder, None)
-        .unwrap()
-        .prepare()
-        .err()
-        .unwrap()
-        .to_string();
+    let refused = super::refused(&Project::open(&folder, None).unwrap());
     assert!(refused.contains("override wobble"), "{refused}");
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -150,7 +145,7 @@ fn worldspace_particles_draw_on_a_layer_that_stays_put() {
              "animation":{"c0":[{"frame":0,"value":0},{"frame":10,"value":5}],"options":{"fps":30,"length":10}}}}]}"#,
     )
     .unwrap();
-    let refused = project.prepare().err().unwrap().to_string();
+    let refused = super::refused(&project);
     assert!(
         refused.contains("worldspace particles on a moving layer"),
         "{refused}"
@@ -204,12 +199,7 @@ fn children_sit_from_their_parent_or_follow_its_particles() {
         "particles/dust.json",
         &system(r#"[{"name":"particles/dust.json"}]"#),
     );
-    let refused = Project::open(&folder, None)
-        .unwrap()
-        .prepare()
-        .err()
-        .unwrap()
-        .to_string();
+    let refused = super::refused(&Project::open(&folder, None).unwrap());
     assert!(refused.contains("generations deep"), "{refused}");
     // A child following the particles knows how far back its parent's layer is.
     write("particles/dust.json", &system("[]"));
@@ -229,12 +219,7 @@ fn children_sit_from_their_parent_or_follow_its_particles() {
         "particles/snow.json",
         &system(r#"[{"name":"particles/spark.json","type":"eventcollide"}]"#),
     );
-    let refused = Project::open(&folder, None)
-        .unwrap()
-        .prepare()
-        .err()
-        .unwrap()
-        .to_string();
+    let refused = super::refused(&Project::open(&folder, None).unwrap());
     assert!(refused.contains("let out by particles"), "{refused}");
     std::fs::remove_dir_all(folder).unwrap();
 }

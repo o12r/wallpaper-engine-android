@@ -675,7 +675,7 @@ mod tests {
                 Missing::UnknownKey("objects[0].wobble".into()),
                 Missing::Setting("text aligned in an unknown way"),
                 Missing::Setting("text anchored in an unknown way"),
-                Missing::Setting("text on a background"),
+                // WE-ANDROID: a plain black background is drawn, so it isn't named here.
                 Missing::Setting("text aligned as a block"),
                 Missing::Setting("spaced-out text"),
                 Missing::Setting("text without a font"),
@@ -735,7 +735,7 @@ mod tests {
                 Missing::Scripted("objects[1].effects".into()),
                 Missing::Animated("objects[2].effects".into()),
                 Missing::Scripted("objects[3].instanceoverride.colorn".into()),
-                Missing::Scripted("objects[5].volume".into()),
+                // WE-ANDROID: a sound's volume script runs, so it isn't named here.
                 Missing::Scripted("general.zoom".into()),
             ]
         );
