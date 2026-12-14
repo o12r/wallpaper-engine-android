@@ -78,14 +78,16 @@ Workarounds for running JavaSteam on Android, in case they help others:
 
 ## Build
 
-Requires JDK 21 and the Android SDK (compileSdk 37.2). The scene renderer also needs Rust with the `aarch64-linux-android` and `x86_64-linux-android` targets, [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk), the Android NDK (27.2) and libclang (for `rquickjs` bindgen).
+Requires JDK 21 and the Android SDK (compileSdk 37.2). The scene renderer also needs Rust, [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk) (`cargo install cargo-ndk`), the Android NDK (27.2.12479018) and libclang (for `rquickjs` bindgen).
 
 Build the native library first; it goes into `app/src/main/jniLibs/` (git‑ignored):
 
 ```
-ANDROID_NDK_HOME=/path/to/ndk LIBCLANG_PATH=/path/to/libclang ./scripts/build-native.sh
+./scripts/build-native.sh   # Linux, macOS, or Git Bash on Windows
 ./gradlew assembleDebug
 ```
+
+The script finds the NDK through `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, or the default SDK folder, and adds the Rust Android targets if they are missing. On Linux and macOS libclang is usually found automatically; on Windows set `LIBCLANG_PATH` to a folder with `libclang.dll` (for example from `pip install libclang`). The same steps run in GitHub Actions (`.github/workflows/build.yml`), which uploads the debug APK as an artifact.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk`. Without the native library the app still builds, but scene wallpapers can't be rendered live.
 
