@@ -4,12 +4,17 @@ import com.weworkshop.app.App
 import com.weworkshop.app.R
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.os.SystemClock
 import android.os.Build
 import android.util.Log
 import `in`.dragonbra.javasteam.enums.EResult
 import `in`.dragonbra.javasteam.steam.authentication.AuthSessionDetails
 import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
+import `in`.dragonbra.javasteam.steam.handlers.steamapps.SteamApps
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.callback.LicenseListCallback
 import `in`.dragonbra.javasteam.steam.handlers.steamunifiedmessages.SteamUnifiedMessages
 import `in`.dragonbra.javasteam.steam.handlers.steamuser.LogOnDetails
@@ -40,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.thread
 
 /**
@@ -90,6 +96,7 @@ object SteamSession {
         private set
     private lateinit var manager: CallbackManager
     private lateinit var steamUser: SteamUser
+    private lateinit var steamApps: SteamApps
     private lateinit var prefs: SharedPreferences
 
     @Volatile
@@ -121,6 +128,31 @@ object SteamSession {
     /** Consecutive connection attempts that failed; reset once connected. */
     @Volatile private var failedConnects = 0
 
+    /** Pending delayed reconnect, so a network change can run it right away instead. */
+    @Volatile private var reconnectJob: Job? = null
+
+    /** Uptime at which the in-flight client.connect() started, or 0 when none is running. */
+    @Volatile private var connectStartedAt = 0L
+    private val connecting: Boolean
+        get() = connectStartedAt != 0L && SystemClock.elapsedRealtime() - connectStartedAt < CONNECT_STALE_MS
+
+    private lateinit var connectivity: ConnectivityManager
+
+    /** Android's current default network, or null while the device is offline. */
+    @Volatile private var defaultNetwork: Network? = null
+    private val online: Boolean get() = defaultNetwork != null
+    @Volatile private var defaultAddresses: Set<String> = emptySet()
+
+    /** The default network when the CM connection was made; its socket is bound to that network. */
+    @Volatile private var connectedNetwork: Network? = null
+
+    /** Debounced check after a network change (Android fires several callbacks per switch). */
+    @Volatile private var networkCheckJob: Job? = null
+
+    private const val CONNECT_STALE_MS = 15_000L
+    private const val NETWORK_SETTLE_MS = 1_500L
+    private const val PROBE_TIMEOUT_MS = 8_000L
+
     fun init(context: Context) {
         if (started) return
         started = true
@@ -138,6 +170,7 @@ object SteamSession {
         client = SteamClient(config)
         manager = CallbackManager(client)
         steamUser = client.getHandler(SteamUser::class.java)!!
+        steamApps = client.getHandler(SteamApps::class.java)!!
         unified = client.getHandler(SteamUnifiedMessages::class.java)!!
 
         manager.subscribe(ConnectedCallback::class.java) { onConnected() }
@@ -155,6 +188,7 @@ object SteamSession {
                 }
             }
         }
+        watchNetwork(context.applicationContext)
         connect()
     }
 
@@ -162,19 +196,33 @@ object SteamSession {
     val hasSavedToken: Boolean get() = prefs.getString(KEY_TOKEN, null) != null
 
     private fun connect() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        // client.connect() drops whatever attempt is already running, so never start a second one.
+        if (connecting) return
         if (!authInProgress) _state.value = State.Connecting
+        connectStartedAt = SystemClock.elapsedRealtime()
         scope.launch {
             try {
                 client.connect()
             } catch (t: Throwable) {
                 Log.e(TAG, "connect failed", t)
+                connectStartedAt = 0L
                 scheduleReconnect(retryDelay())
             }
         }
     }
 
     private fun scheduleReconnect(delayMs: Long = 3000) {
-        scope.launch {
+        reconnectJob?.cancel()
+        // Offline, every attempt would fail and get CM servers marked bad; the network callback
+        // reconnects as soon as a network is back.
+        if (!online) {
+            Log.i(TAG, "offline, waiting for a network before reconnecting")
+            reconnectJob = null
+            return
+        }
+        reconnectJob = scope.launch {
             delay(delayMs)
             if (!connected) connect()
         }
@@ -222,8 +270,10 @@ object SteamSession {
 
     private fun onConnected() {
         connectedFlow.value = true
+        connectStartedAt = 0L
+        connectedNetwork = defaultNetwork
         failedConnects = 0
-        Log.i(TAG, "connected")
+        Log.i(TAG, "connected via ${connectedNetwork}")
         val token = prefs.getString(KEY_TOKEN, null)
         val account = prefs.getString(KEY_ACCOUNT, null)
         when {
@@ -241,6 +291,8 @@ object SteamSession {
 
     private fun onDisconnected(cb: DisconnectedCallback) {
         connectedFlow.value = false
+        connectStartedAt = 0L
+        connectedNetwork = null
         Log.i(TAG, "disconnected (userInitiated=${cb.isUserInitiated})")
         if (!authInProgress && (_state.value is State.LoggedIn || _state.value is State.Authenticating)) {
             _state.value = State.Connecting
@@ -299,6 +351,123 @@ object SteamSession {
         Log.i(TAG, "got ${licenses.size} licenses")
         sessionId++
         _state.value = State.LoggedIn(currentAccount ?: savedAccount ?: "")
+    }
+
+    // endregion
+
+    // region network changes
+
+    /**
+     * When the device switches networks (Wi-Fi to mobile data, a new Wi-Fi, back online), the CM
+     * socket usually stays bound to the old network and goes silent without a disconnect, so the
+     * app would sit "signed in" while every request and download hangs. Watch the default network
+     * and check the connection whenever it changes.
+     */
+    private fun watchNetwork(context: Context) {
+        connectivity = context.getSystemService(ConnectivityManager::class.java)
+        defaultNetwork = connectivity.activeNetwork
+        defaultAddresses = addressesOf(connectivity.getLinkProperties(defaultNetwork))
+        try {
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val changed = network != defaultNetwork
+                    defaultNetwork = network
+                    if (changed) {
+                        Log.i(TAG, "default network is now $network")
+                        defaultAddresses = addressesOf(connectivity.getLinkProperties(network))
+                        scheduleNetworkCheck()
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                    if (network != defaultNetwork) return
+                    val addrs = addressesOf(lp)
+                    // Same network, new address (e.g. roaming to another access point or DHCP renew).
+                    if (addrs != defaultAddresses) {
+                        val hadAddresses = defaultAddresses.isNotEmpty()
+                        defaultAddresses = addrs
+                        if (hadAddresses) {
+                            Log.i(TAG, "addresses of $network changed")
+                            scheduleNetworkCheck()
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (network != defaultNetwork) return
+                    Log.i(TAG, "default network $network lost, offline")
+                    defaultNetwork = null
+                    defaultAddresses = emptySet()
+                    networkCheckJob?.cancel()
+                    // That socket is gone; drop it now rather than waiting for a timeout, so the UI and
+                    // running downloads see the disconnect right away. Reconnecting waits for a network.
+                    if (connected && connectedNetwork == network) dropConnection("network lost")
+                }
+            })
+        } catch (t: Throwable) {
+            Log.e(TAG, "could not watch network changes", t)
+        }
+    }
+
+    private fun addressesOf(lp: LinkProperties?): Set<String> =
+        lp?.linkAddresses?.mapTo(HashSet()) { it.address.hostAddress ?: "" } ?: emptySet()
+
+    private fun scheduleNetworkCheck() {
+        networkCheckJob?.cancel()
+        networkCheckJob = scope.launch {
+            delay(NETWORK_SETTLE_MS)
+            checkConnection()
+        }
+    }
+
+    /** Makes sure the CM connection works on the current default network, reconnecting if not. */
+    private suspend fun checkConnection() {
+        val network = defaultNetwork ?: return
+        when {
+            !connected -> {
+                // Skip any backoff left from failures while the old network was dying.
+                Log.i(TAG, "network available, connecting now")
+                failedConnects = 0
+                connect()
+            }
+
+            connectedNetwork != null && connectedNetwork != network ->
+                dropConnection("connection is still on the previous network")
+
+            _state.value is State.LoggedIn -> {
+                if (!probe()) dropConnection("connection check failed after network change")
+                else Log.i(TAG, "connection check passed")
+            }
+        }
+    }
+
+    /** A cheap logged-on request; true if the CM answered in time. */
+    private suspend fun probe(): Boolean = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+        try {
+            steamApps.picsGetAccessTokens().toFuture().await()
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "connection probe failed", t)
+            false
+        }
+    } ?: false
+
+    /**
+     * Closes the current connection; onDisconnected() then reconnects (and logs on with the saved
+     * token) on the current network. Running downloads notice the new session and retry.
+     */
+    private fun dropConnection(reason: String) {
+        Log.i(TAG, "reconnecting: $reason")
+        failedConnects = 0
+        scope.launch {
+            try {
+                client.disconnect()
+            } catch (t: Throwable) {
+                Log.w(TAG, "disconnect failed", t)
+            }
+        }
     }
 
     // endregion
