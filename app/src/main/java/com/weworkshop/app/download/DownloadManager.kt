@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -214,21 +215,40 @@ object DownloadManager {
         }
     }
 
-    /** The Steam connection this attempt was using went away; the attempt can be retried. */
-    private class RetryableException(message: String) : IOException(message)
+    /**
+     * The attempt can be retried. [countsAsAttempt] is false when the Steam connection was replaced
+     * (e.g. after a network switch): that's not the item's fault, so it doesn't use up an attempt.
+     */
+    private class RetryableException(message: String, val countsAsAttempt: Boolean = true) : IOException(message)
+
+    /**
+     * Waits for a logged-on session. While Steam is only (re)connecting, e.g. the phone is between
+     * networks, keep waiting so queued downloads resume once it's back; fail only when it really
+     * needs the user to sign in. (A plain timeout here would surface as a CancellationException and
+     * be handled like the user cancelling the download.)
+     */
+    private suspend fun awaitSteam() {
+        while (true) {
+            if (withTimeoutOrNull(120_000) { SteamSession.awaitLoggedIn(Long.MAX_VALUE) } != null) return
+            val st = SteamSession.state.value
+            if (st is SteamSession.State.NeedLogin) throw IOException(st.error ?: App.str(R.string.dl_waiting_login))
+        }
+    }
 
     private suspend fun runDownload(id: Long) {
         val dir = itemDir(id)
         try {
             var attempt = 0
+            var tries = 0
             while (true) {
                 attempt++
+                tries++
                 setStatus(
                     id, DownloadStatus.Running(
-                        0f, App.str(if (attempt == 1) R.string.dl_waiting_login else R.string.dl_reconnecting),
+                        0f, App.str(if (tries == 1) R.string.dl_waiting_login else R.string.dl_reconnecting),
                     ),
                 )
-                SteamSession.awaitLoggedIn(120_000)
+                awaitSteam()
                 dir.mkdirs()
                 setStatus(id, DownloadStatus.Running(0f, App.str(R.string.dl_manifest)))
                 try {
@@ -236,6 +256,7 @@ object DownloadManager {
                     break
                 } catch (e: RetryableException) {
                     Log.w(TAG, "download $id attempt $attempt: ${e.message}")
+                    if (!e.countsAsAttempt && tries < MAX_RECONNECT_TRIES) attempt--
                     if (attempt >= MAX_ATTEMPTS) throw IOException(e.message)
                 }
             }
@@ -269,6 +290,8 @@ object DownloadManager {
     }
 
     private const val MAX_ATTEMPTS = 3
+    /** Upper bound on retries overall, so a connection that keeps flapping can't loop forever. */
+    private const val MAX_RECONNECT_TRIES = 20
     private const val STALL_DUMP_MS = 45_000L
     private const val STALL_ABORT_MS = 120_000L
 
@@ -346,7 +369,7 @@ object DownloadManager {
                     }
                     if (SteamSession.sessionId != session || SteamSession.state.value !is SteamSession.State.LoggedIn) {
                         done.cancel()
-                        throw RetryableException(App.str(R.string.dl_disconnected))
+                        throw RetryableException(App.str(R.string.dl_disconnected), countsAsAttempt = false)
                     }
                     val idle = SystemClock.elapsedRealtime() - lastProgress.get()
                     if (idle > STALL_DUMP_MS && !dumped) {
