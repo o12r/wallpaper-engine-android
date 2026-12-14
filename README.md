@@ -57,11 +57,14 @@ Workarounds for running JavaSteam on Android, in case they help others:
 
 ## Build
 
-Requires JDK 21 and the Android SDK (compileSdk 37.2).
+Requires JDK 21, the Android SDK (compileSdk 37.2) with NDK 27.2.12479018, and Rust with [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk) (`cargo install cargo-ndk`).
 
 ```
+scripts/build-native.sh   # builds libwe_scene.so into app/src/main/jniLibs (Linux, macOS, Git Bash on Windows)
 ./gradlew assembleDebug
 ```
+
+The script finds the NDK through `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, or the default SDK folder. On Windows, also set `LIBCLANG_PATH` to a folder with `libclang.dll` (for example from `pip install libclang`). The same steps run in GitHub Actions (`.github/workflows/build.yml`), which uploads the debug APK as an artifact.
 
 Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
